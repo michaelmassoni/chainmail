@@ -1,0 +1,43 @@
+{
+  description = "Satchel - a minimal native email app (GTK4 + Rust)";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; };
+      id = "io.github.michaelmassoni.Satchel";
+      libs = with pkgs; [ gtk4 libadwaita webkitgtk_6_0 glib-networking dconf gsettings-desktop-schemas ];
+    in
+    {
+      packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
+        pname = "satchel";
+        version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
+        src = pkgs.lib.cleanSource ./.;
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "-p" "satchel" ];
+        doCheck = false; # tests run in the dev shell
+        nativeBuildInputs = with pkgs; [ pkg-config wrapGAppsHook4 ];
+        buildInputs = libs;
+        postInstall = ''
+          install -Dm644 desktop/data/${id}.desktop $out/share/applications/${id}.desktop
+          cp -r desktop/data/icons $out/share/icons
+        '';
+        meta = {
+          description = "A minimal native email app";
+          license = pkgs.lib.licenses.gpl3Plus;
+          mainProgram = "satchel";
+          platforms = pkgs.lib.platforms.linux;
+        };
+      };
+
+      devShells.${system}.default = pkgs.mkShell {
+        nativeBuildInputs = with pkgs; [ pkg-config cargo rustc clippy rustfmt wrapGAppsHook4 ];
+        buildInputs = libs;
+        shellHook = ''
+          export XDG_DATA_DIRS=${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}:$XDG_DATA_DIRS
+        '';
+      };
+    };
+}

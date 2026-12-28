@@ -1,0 +1,6 @@
+target/
+result
+client_secret*.json
+google-client.json
+*.eml
+!**/fixtures/*.eml

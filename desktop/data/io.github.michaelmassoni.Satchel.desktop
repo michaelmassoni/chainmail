@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Satchel
+GenericName=Email
+Comment=Minimal email
+Exec=satchel
+Icon=io.github.michaelmassoni.Satchel
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;inbox;
+StartupNotify=true
+StartupWMClass=io.github.michaelmassoni.Satchel
