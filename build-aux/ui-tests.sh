@@ -55,6 +55,7 @@ shots() { # which display; in each, shots that change what others show come last
     one)
       shot thread 1100x760 0
       shot move 1100x760 0 SATCHEL_SHOW=move
+      shot menu 1100x760 0 SATCHEL_SHOW=menu
       shot sender 1100x760 0 SATCHEL_SHOW=sender
       shot select 1100x760 9999 SATCHEL_SHOW=select
       shot shortcuts 1100x760 9999 SATCHEL_SHOW=shortcuts

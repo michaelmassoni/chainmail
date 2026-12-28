@@ -321,14 +321,60 @@ impl List {
         self.get(self.selection.selected()).map(|i| i.thread)
     }
 
-    /// Replaces only the rows that differ, so scrolling and selection stay put.
+    /// Shows these conversations. The row with the focus, or else the selected one, is never taken
+    /// out and put back, because the list would forget where you were.
     pub fn set(&self, items: Vec<Item>) {
-        let old: Vec<Item> = (0..self.len()).filter_map(|n| self.get(n)).collect();
-        let start = old.iter().zip(&items).take_while(|(a, b)| a == b).count();
+        let key = |i: &Item| (i.thread.account.clone(), i.thread.thread.clone());
+        let old = self.keys();
+        let new: Vec<Key> = items.iter().map(key).collect();
+        let here = self
+            .focused()
+            .or_else(|| self.get(self.selection.selected()).as_ref().map(key));
+        let here = here.and_then(|k| {
+            let find = |keys: &[Key]| keys.iter().position(|other| *other == k);
+            Some((find(&old)?, find(&new)?))
+        });
+        // From the end, so the positions before it still hold.
+        if let Some((was, now)) = here {
+            self.change(was + 1, &old[was + 1..], &new[now + 1..], &items[now + 1..]);
+            self.change(0, &old[..was], &new[..now], &items[..now]);
+        } else {
+            self.change(0, &old, &new, &items);
+        }
+        // The rest is there already, but may look different now.
+        let rows = self.rows();
+        for (n, item) in items.into_iter().enumerate() {
+            let object = self.model.item(n as u32);
+            let Some(object) = object.and_downcast::<glib::BoxedAnyObject>() else {
+                continue;
+            };
+            if *object.borrow::<Item>() == item {
+                continue;
+            }
+            let row = rows
+                .iter()
+                .find(|r| r.imp().key.borrow().as_ref() == Some(&new[n]));
+            if let Some(row) = row {
+                row.show(&item);
+                row.show_tick(self.ticked.borrow().as_ref());
+            }
+            object.replace(item);
+        }
+        // What has gone from the list mustn't stay ticked where nobody can see it.
+        if let Some(ticked) = &mut *self.ticked.borrow_mut() {
+            let listed: HashSet<Key> = self.tickable().into_iter().collect();
+            ticked.retain(|k| listed.contains(k));
+        }
+    }
+
+    /// Swaps the conversations listed from `at` on, `old`, for others, leaving alone those that
+    /// both begin or end with.
+    fn change(&self, at: usize, old: &[Key], new: &[Key], items: &[Item]) {
+        let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         let end = old[start..]
             .iter()
             .rev()
-            .zip(items[start..].iter().rev())
+            .zip(new[start..].iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
         let changed: Vec<glib::BoxedAnyObject> = items[start..items.len() - end]
@@ -338,12 +384,8 @@ impl List {
             .collect();
         let removed = old.len() - end - start;
         if removed > 0 || !changed.is_empty() {
-            self.model.splice(start as u32, removed as u32, &changed);
-        }
-        // What has gone from the list mustn't stay ticked where nobody can see it.
-        if let Some(ticked) = &mut *self.ticked.borrow_mut() {
-            let listed: HashSet<Key> = self.tickable().into_iter().collect();
-            ticked.retain(|k| listed.contains(k));
+            self.model
+                .splice((at + start) as u32, removed as u32, &changed);
         }
     }
 
@@ -429,6 +471,63 @@ impl List {
             self.view
                 .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
             self.view.grab_focus();
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|r| r.upgrade())
+            .collect()
+    }
+
+    /// The conversation with the keyboard focus.
+    pub fn focused(&self) -> Option<Key> {
+        let rows = self.rows();
+        let row = rows
+            .iter()
+            .find(|r| r.parent().is_some_and(|p| p.is_focus()))?;
+        row.imp().key.borrow().clone()
+    }
+
+    /// The conversation at a point in the list.
+    pub fn at(&self, x: f64, y: f64) -> Option<Key> {
+        let mut widget = self.view.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(now) = widget {
+            // The space around a row belongs to its parent.
+            let row = now.clone().downcast::<Row>().ok();
+            if let Some(row) = row.or_else(|| now.first_child().and_downcast()) {
+                return row.imp().key.borrow().clone();
+            }
+            widget = now.parent().filter(|p| p != &self.view);
+        }
+        None
+    }
+
+    /// The middle of a conversation's row, if it's in sight.
+    pub fn middle(&self, key: &Key) -> Option<(f64, f64)> {
+        let rows = self.rows();
+        let row = rows
+            .iter()
+            .find(|r| r.is_mapped() && r.imp().key.borrow().as_ref() == Some(key))?;
+        let bounds = row.compute_bounds(&self.view)?;
+        let middle = bounds.center();
+        Some((middle.x().into(), middle.y().into()))
+    }
+
+    /// Shows which rows an open menu is about.
+    pub fn point_out(&self, keys: Option<&[Key]>) {
+        for row in self.rows() {
+            let key = row.imp().key.borrow().clone();
+            let about = keys.is_some_and(|keys| key.is_some_and(|k| keys.contains(&k)));
+            if let Some(parent) = row.parent() {
+                if about {
+                    parent.add_css_class("has-menu");
+                } else {
+                    parent.remove_css_class("has-menu");
+                }
+            }
         }
     }
 

@@ -4,6 +4,7 @@ mod background;
 mod compose;
 mod desktop;
 mod list;
+mod menu;
 mod preferences;
 mod reader;
 mod search;
@@ -33,6 +34,7 @@ const CSS: &str = "
 .account-3 { background: @red_3; }
 .reader-text { background: none; }
 .sender-menu > button { padding: 2px 8px; margin-left: -8px; min-height: 0; }
+.has-menu { background: alpha(currentColor, 0.1); }
 .place { padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.08); }
 .filter, .filter > button { min-height: 24px; padding: 0 8px; border-radius: 12px; font-size: 0.9em; }
 menubutton.filter { padding: 0; }

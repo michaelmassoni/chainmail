@@ -41,6 +41,7 @@ pub struct App {
     pub search: Search,
     pub select: Select,
     pub empty_spam: gtk::Button,
+    pub menu: gtk::PopoverMenu,
     /// Spam folders with older mail on the server, to empty when that can't be undone any more.
     pub emptying: RefCell<Vec<(String, i64)>>,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
@@ -60,7 +61,7 @@ pub struct App {
     /// The message offering to undo the last move.
     pub undo: RefCell<Option<adw::Toast>>,
     pub list_page: adw::NavigationPage,
-    list_stack: gtk::Stack,
+    pub list_stack: gtk::Stack,
     empty: adw::StatusPage,
     banner: adw::Banner,
     spinner: adw::Spinner,
@@ -322,6 +323,10 @@ fn build(
         search,
         select,
         empty_spam,
+        menu: gtk::PopoverMenu::builder()
+            .has_arrow(false)
+            .halign(gtk::Align::Start)
+            .build(),
         emptying: RefCell::default(),
         store,
         view: Cell::new(View::All(Role::Inbox)),
@@ -410,6 +415,7 @@ impl App {
         self.connect_actions();
         self.connect_search();
         self.connect_select();
+        self.connect_menu();
         self.connect_keys();
         self.connect_notifications();
         let weak = Rc::downgrade(self);
@@ -910,6 +916,17 @@ fn debug_run(app: &Rc<App>, started: Instant) {
                 });
             });
         }
+        Ok("menu") => {
+            let weak = Rc::downgrade(app);
+            glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                if let Some(app) = weak.upgrade()
+                    && let Some(key) = app.list.keys().get(1)
+                    && let Some((x, y)) = app.list.middle(key)
+                {
+                    app.open_menu(key, x, y);
+                }
+            });
+        }
         Ok("shortcuts") => app.show_shortcuts(),
         Ok(menu @ ("move" | "sender" | "trust")) => {
             let (weak, menu) = (Rc::downgrade(app), menu.to_owned());
@@ -952,7 +969,10 @@ fn debug_run(app: &Rc<App>, started: Instant) {
                     // Popovers and other windows are surfaces of their own, so the main
                     // window's picture lacks them.
                     let app = weak.upgrade();
-                    let menu = app.as_ref().and_then(|a| a.reader.open_popover());
+                    let menu = app.as_ref().and_then(|a| {
+                        let own = a.menu.is_visible().then(|| a.menu.clone().upcast());
+                        own.or_else(|| a.reader.open_popover())
+                    });
                     let composer = app.and_then(|a| a.composers.borrow().last().cloned());
                     match (menu, composer) {
                         (Some(menu), _) => save(&menu, Path::new(&path)),

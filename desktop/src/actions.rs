@@ -142,7 +142,7 @@ impl App {
         if open {
             self.close_message();
         }
-        self.stop_selecting();
+        self.finish_selecting(threads);
         self.refresh();
         self.go_past(&before, threads, open);
         // Undoing brings back what was being read as well.
@@ -165,6 +165,10 @@ impl App {
         let Some(at) = before.iter().position(|k| done.contains(k)) else {
             return;
         };
+        if self.list.selected().is_some() {
+            // Something else is being read, so stay there.
+            return self.list.focus(self.list.selection.selected());
+        }
         let now = self.list.keys();
         let (above, below) = before.split_at(at);
         let mut order = below.iter().chain(above.iter().rev());
@@ -365,14 +369,7 @@ impl App {
     /// The folders that what's chosen could move to. It's all from one account.
     pub fn folder_picker(self: &Rc<Self>) -> gtk::Popover {
         let chosen = self.chosen();
-        let views: Vec<View> = chosen.iter().map(|(a, t)| self.view_for(a, t)).collect();
-        let mut folders = chosen
-            .first()
-            .and_then(|(account, _)| self.store.folders(account).ok())
-            .unwrap_or_default();
-        folders.retain(|f| {
-            !views.iter().all(|v| v.includes(f)) && !matches!(f.role, Role::Drafts | Role::Sent)
-        });
+        let folders = self.destinations(&chosen);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["navigation-sidebar"])
@@ -606,9 +603,19 @@ impl App {
     /// Answers the message being read.
     pub fn answer(self: &Rc<Self>, kind: Answer) {
         let open = self.open.borrow().clone();
-        let (Some((account, _)), Some(id)) = (open, self.reader.current.get()) else {
-            return;
-        };
+        if let (Some((account, _)), Some(id)) = (open, self.reader.current.get()) {
+            self.answer_message(&account, id, self.reader.date(), kind);
+        }
+    }
+
+    /// Answers a message. `date` is when it arrived, in case it doesn't say.
+    pub fn answer_message(
+        self: &Rc<Self>,
+        account: &str,
+        id: i64,
+        date: Option<i64>,
+        kind: Answer,
+    ) {
         let account = self
             .accounts
             .borrow()
@@ -619,7 +626,7 @@ impl App {
             return self.alert("Couldn't Open the Message", "It's no longer here.");
         };
         let when = satchel_core::message::date(&raw)
-            .or_else(|| self.reader.date())
+            .or(date)
             .and_then(|d| glib::DateTime::from_unix_local(d).ok())
             .and_then(|d| d.format("%-d %B %Y at %H:%M").ok())
             .unwrap_or_default();
@@ -639,12 +646,15 @@ impl App {
     }
 
     pub fn save_message(self: &Rc<Self>) {
-        let raw = self
-            .reader
-            .current
-            .get()
-            .and_then(|id| self.store.raw(id).ok().flatten());
-        let Some(raw) = raw else { return };
+        if let Some(id) = self.reader.current.get() {
+            self.save_as(id);
+        }
+    }
+
+    pub fn save_as(self: &Rc<Self>, id: i64) {
+        let Ok(Some(raw)) = self.store.raw(id) else {
+            return self.alert("Couldn't Open the Message", "It's no longer here.");
+        };
         let name = file_name(&satchel_core::message::meta(&raw).subject);
         let dialog = gtk::FileDialog::builder()
             .title("Save Message")

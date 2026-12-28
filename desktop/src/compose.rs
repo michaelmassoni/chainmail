@@ -569,7 +569,7 @@ impl Composer {
             .into()
     }
 
-    fn current(&self) -> Draft {
+    pub fn current(&self) -> Draft {
         Draft {
             from: self.sender().1,
             to: self.to.text().into(),

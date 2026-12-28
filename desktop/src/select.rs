@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use satchel_core::store::{Role, Target, View};
+use satchel_core::store::{Role, Target};
 
 use crate::list::Key;
 use crate::window::App;
@@ -99,6 +99,13 @@ impl App {
         self.select.toggle.set_active(false);
     }
 
+    /// Something was done to these conversations. That ends selecting, unless they weren't ticked.
+    pub fn finish_selecting(self: &Rc<Self>, done: &[Key]) {
+        if (self.list.ticked()).is_some_and(|t| done.iter().any(|k| t.contains(k))) {
+            self.stop_selecting();
+        }
+    }
+
     /// Ticks everything listed, or nothing if everything already is.
     pub fn select_all(self: &Rc<Self>) {
         self.list.tick_all();
@@ -115,18 +122,7 @@ impl App {
             n => format!("{n} Selected"),
         });
         let any = !ticked.is_empty();
-        let roles: Vec<Role> = {
-            let folders = self.folders();
-            let all: Vec<_> = folders.iter().flat_map(|(_, f)| f).collect();
-            let role = |(account, thread): &Key| match self.view_for(account, thread) {
-                View::All(role) => role,
-                view => all
-                    .iter()
-                    .find(|f| view.includes(f))
-                    .map_or(Role::Other, |f| f.role),
-            };
-            ticked.iter().map(role).collect()
-        };
+        let roles = self.roles(&ticked);
         // On Gmail, archiving from a label would quietly remove the label.
         self.allow("archive", any && roles.iter().all(|r| *r == Role::Inbox));
         self.allow("delete", any && roles.iter().all(|r| *r != Role::Trash));
@@ -154,25 +150,31 @@ impl App {
 
     /// Marks the ticked conversations read, or whatever is chosen unread.
     pub fn mark_chosen(self: &Rc<Self>, seen: bool) {
-        let (before, chosen) = (self.list.keys(), self.chosen());
-        for (account, thread) in chosen.clone() {
-            let view = self.view_for(&account, &thread);
+        self.mark(&self.chosen(), seen);
+    }
+
+    pub fn mark(self: &Rc<Self>, chosen: &[Key], seen: bool) {
+        let before = self.list.keys();
+        for (account, thread) in chosen {
+            let view = self.view_for(account, thread);
             if seen {
-                self.dismiss_notification(&account, &thread);
+                self.dismiss_notification(account, thread);
             }
-            if let Err(e) = self.store.set_seen(&account, &thread, view, seen) {
+            if let Err(e) = self.store.set_seen(account, thread, view, seen) {
                 self.alert("Couldn't Mark the Messages", &e.to_string());
                 break;
             }
         }
-        if self.list.ticked().is_some() {
-            self.stop_selecting();
-        } else if !seen {
+        let open = self.open.borrow().clone();
+        self.finish_selecting(chosen);
+        if !seen && open.is_some_and(|o| chosen.contains(&o)) {
             // Opening it is what marked it read.
             self.close_message();
         }
         self.refresh();
-        if let Some(at) = before.iter().position(|k| chosen.contains(k)) {
+        if self.list.selected().is_some() {
+            self.list.focus(self.list.selection.selected());
+        } else if let Some(at) = before.iter().position(|k| chosen.contains(k)) {
             self.list.focus(at as u32);
         }
         self.engine.borrow().refresh();
@@ -183,6 +185,7 @@ impl App {
 mod tests {
     use super::*;
     use gtk::glib;
+    use satchel_core::store::View;
     use std::time::{Duration, Instant};
 
     #[gtk::test]

@@ -45,6 +45,10 @@
 - **After archiving, deleting or moving** the open conversation, the next one opens, or the one
   before at the end of the list. In a narrow window, where a message covers the list, the list comes
   back instead. Undo goes back to what was open.
+- **The right-click menu** acts on the conversation under the pointer without opening it, or marking
+  it read. On a ticked one it acts on all that are ticked. Answers are to its newest message.
+- **The list is updated in place.** The row with the focus is never taken out and put back, because
+  GTK would then lose the place and start again from the top.
 - **Empty Spam** moves everything to Trash, with the same chance to undo. Older spam that isn't
   downloaded follows, except what arrived since the last sync, because nobody has seen it.
 - **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with
