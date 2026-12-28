@@ -94,6 +94,8 @@
   name and subject, so markup in them is made harmless: a desktop could otherwise load a picture
   from the web and tell the sender their mail had arrived.
 - **Start at login** writes an autostart entry with Satchel's full path, corrected at each start.
+- **Default mail app** is a button in Preferences, and only for mail links. Satchel never takes over
+  by itself.
 - **Quit** (menu or Ctrl+Q) ends Satchel; logging out does the same, finishing changes first.
 - **Font DPI** is set to the standard 96 where the desktop gives none. Otherwise WebKit gives every
   web view but the first a zoom of NaN, and it looks blank.

@@ -32,6 +32,9 @@ Name=Test Viewer
 Exec=$tmp/viewer %f
 MimeType=application/pdf;application/x-desktop;
 END
+# Satchel itself, as if installed.
+sed "s|^Exec=.*|Exec=$tmp/viewer %u|" desktop/data/io.github.michaelmassoni.Satchel.desktop \
+  > "$XDG_DATA_HOME/applications/io.github.michaelmassoni.Satchel.desktop"
 printf '[Default Applications]\napplication/pdf=viewer.desktop\napplication/x-desktop=viewer.desktop\n' \
   > "$XDG_CONFIG_HOME/mimeapps.list"
 

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use satchel_core::accounts::{Account, Login, Settings};
 
 use crate::background;
@@ -57,6 +57,7 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
     page.add(&folders);
 
     page.add(&running(app));
+    page.add(&mail_links(app));
 
     let images = adw::PreferencesGroup::builder()
         .title("Remote Images")
@@ -142,6 +143,59 @@ fn running(app: &Rc<App>) -> adw::PreferencesGroup {
             app.alert("Couldn't Change This", &e.to_string());
             row.set_active(background::starts_at_login());
         }
+    });
+    group
+}
+
+const MAIL_LINKS: &str = "x-scheme-handler/mailto";
+
+/// Satchel as the desktop knows it. `None` if it isn't installed.
+fn installed() -> Option<gio::AppInfo> {
+    let id = format!("{}.desktop", crate::APP_ID);
+    let apps = gio::AppInfo::all();
+    apps.into_iter().find(|a| a.id().is_some_and(|i| i == id))
+}
+
+fn opens_mail_links() -> bool {
+    let id = format!("{}.desktop", crate::APP_ID);
+    let app = gio::AppInfo::default_for_type(MAIL_LINKS, false);
+    app.and_then(|a| a.id()).is_some_and(|i| i == id)
+}
+
+/// There's no switching it off, because something has to open them: another app can take over.
+fn mail_links(app: &Rc<App>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::ActionRow::builder().title("Default Mail App").build();
+    let button = gtk::Button::builder()
+        .label("Make Default")
+        .valign(gtk::Align::Center)
+        .build();
+    row.add_suffix(&button);
+    group.add(&row);
+    let show = {
+        let (row, button) = (row.clone(), button.clone());
+        move || {
+            let (is_default, found) = (opens_mail_links(), installed().is_some());
+            button.set_visible(!is_default);
+            button.set_sensitive(found);
+            row.set_subtitle(if is_default {
+                "Satchel opens when you click an email address"
+            } else if found {
+                "Open Satchel when you click an email address"
+            } else {
+                "Satchel has to be installed first"
+            });
+        }
+    };
+    show();
+    let app = app.clone();
+    button.connect_clicked(move |_| {
+        if let Some(satchel) = installed()
+            && let Err(e) = satchel.set_as_default_for_type(MAIL_LINKS)
+        {
+            app.alert("Couldn't Change This", e.message());
+        }
+        show();
     });
     group
 }
@@ -292,3 +346,41 @@ impl App {
 
 /// Shared between the window and the reading pane.
 pub type Shared = Rc<RefCell<satchel_core::accounts::Preferences>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[gtk::test]
+    #[ignore = "needs a display: build-aux/ui-tests.sh"]
+    fn becomes_the_default_mail_app_when_asked() {
+        assert!(
+            std::env::var_os("SATCHEL_DATA").is_some(),
+            "run build-aux/ui-tests.sh, or this would change your real settings"
+        );
+        let app = adw::Application::builder()
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let this = crate::window::open(&app, Instant::now(), true).unwrap();
+        assert!(installed().is_some());
+        assert!(!opens_mail_links());
+        let group = mail_links(&this);
+        fn button(widget: &gtk::Widget) -> Option<gtk::Button> {
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(found) = c.clone().downcast().ok().or_else(|| button(&c)) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        let button = button(group.upcast_ref()).unwrap();
+        button.emit_clicked();
+        assert!(opens_mail_links());
+        assert!(!button.is_visible());
+        this.window.destroy();
+    }
+}
