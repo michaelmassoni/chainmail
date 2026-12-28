@@ -82,11 +82,16 @@ async fn check_imap(address: &str, access: &AccessToken) -> Outcome {
     for name in ["X-GM-EXT-1", "IDLE", "CONDSTORE", "MOVE", "UIDPLUS"] {
         println!("    {name}: {}", imap.has(name).await?);
     }
-    println!("ok  inbox: {} messages", imap.examine("INBOX").await?);
+    println!(
+        "ok  inbox: {} messages",
+        imap.open("INBOX").await?.exists.unwrap_or(0)
+    );
     let uids = imap.uid_search("ALL").await?;
     let newest: Vec<String> = uids.iter().rev().take(5).map(u32::to_string).collect();
     if !newest.is_empty() {
-        let found = imap.uid_fetch(&newest.join(","), true).await?;
+        let mut found = Vec::new();
+        imap.uid_fetch(&newest.join(","), "(UID X-GM-THRID)", |m| found.push(m))
+            .await?;
         let threaded = found.iter().filter(|m| m.gmail_thread.is_some()).count();
         println!("ok  thread IDs on {threaded} of {} messages", found.len());
         if threaded != found.len() {

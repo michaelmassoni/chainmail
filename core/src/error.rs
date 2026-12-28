@@ -31,6 +31,10 @@ pub enum Error {
     Imap(#[from] async_imap::error::Error),
     #[error("SMTP error: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
+    #[error("local storage error: {0}")]
+    Store(#[from] rusqlite::Error),
+    #[error("couldn't read the settings file: {0}")]
+    Settings(String),
     #[error("keyring error: {0}")]
     Keyring(#[from] oo7::Error),
 }

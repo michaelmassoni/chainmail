@@ -1,0 +1,285 @@
+//! Turning raw mail into what the app shows.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use mail_parser::{AddressList, Message, MessageParser, MessagePart};
+
+/// What the list and threading need, worked out once when a message arrives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub message_id: Option<String>,
+    /// Message IDs this one answers, from `References` and `In-Reply-To`.
+    pub references: Vec<String>,
+    pub subject: String,
+    pub from_name: String,
+    pub from_address: String,
+    pub to: String,
+    pub preview: String,
+    pub has_attachments: bool,
+}
+
+/// What the reading pane needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Body {
+    pub text: String,
+    /// Only set if the sender included HTML. Embedded images are already filled in.
+    pub html: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// Pass to [`attachment`] to get the contents.
+    pub index: usize,
+    pub name: String,
+    pub size: usize,
+}
+
+const PREVIEW: usize = 160;
+
+pub fn meta(raw: &[u8]) -> Meta {
+    let Some(m) = MessageParser::default().parse(raw) else {
+        return Meta::default();
+    };
+    let from = m.from().and_then(|a| a.first());
+    let from_address = from.and_then(|a| a.address()).unwrap_or_default();
+    let mut references: Vec<String> = Vec::new();
+    for list in [m.references(), m.in_reply_to()].into_iter().flatten() {
+        references.extend(list.iter().map(str::to_owned));
+    }
+    references.dedup();
+    Meta {
+        message_id: m.message_id().map(str::to_owned),
+        references,
+        subject: one_line(m.subject().unwrap_or_default(), 500),
+        from_name: one_line(
+            from.and_then(|a| a.name())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(from_address),
+            200,
+        ),
+        from_address: from_address.to_owned(),
+        to: m.to().map(names).unwrap_or_default(),
+        preview: one_line(&m.body_text(0).unwrap_or_default(), PREVIEW),
+        has_attachments: !attachment_parts(&m).is_empty(),
+    }
+}
+
+pub fn body(raw: &[u8]) -> Body {
+    let Some(m) = MessageParser::default().parse(raw) else {
+        return Body {
+            text: String::from_utf8_lossy(raw).into_owned(),
+            ..Body::default()
+        };
+    };
+    let has_html = m.html_body().any(|p| p.is_content_type("text", "html"));
+    let html = has_html.then(|| {
+        let html: String = m.html_bodies().collect::<Vec<_>>().join("<hr>");
+        embed_images(&m, html)
+    });
+    Body {
+        text: m.text_bodies().collect::<Vec<_>>().join("\n\n"),
+        html,
+        attachments: attachment_parts(&m)
+            .iter()
+            .enumerate()
+            .map(|(index, part)| Attachment {
+                index,
+                name: file_name(part),
+                size: part.decoded_len(),
+            })
+            .collect(),
+    }
+}
+
+/// The contents of one attachment.
+pub fn attachment(raw: &[u8], index: usize) -> Option<Vec<u8>> {
+    let m = MessageParser::default().parse(raw)?;
+    let parts = attachment_parts(&m);
+    Some(parts.get(index)?.decoded().into_owned())
+}
+
+/// Attachments, leaving out images that the HTML already shows in place.
+fn attachment_parts<'a>(m: &'a Message<'_>) -> Vec<MessagePart<'a>> {
+    let html: String = m.html_bodies().collect();
+    m.attachments()
+        .filter(|p| {
+            p.content_id()
+                .is_none_or(|id| !html.contains(&format!("cid:{}", bare(id))))
+        })
+        .collect()
+}
+
+fn bare(content_id: &str) -> &str {
+    content_id.trim_matches(['<', '>'])
+}
+
+/// Swaps `cid:` links for the images themselves, so showing them needs no network or files.
+fn embed_images(m: &Message<'_>, mut html: String) -> String {
+    let mut images: Vec<_> = m
+        .parts()
+        .filter_map(|p| Some((format!("cid:{}", bare(p.content_id()?)), p)))
+        .filter(|(link, _)| link.len() > 4)
+        .collect();
+    // Longest first, in case one ID is the start of another.
+    images.sort_by_key(|(link, _)| std::cmp::Reverse(link.len()));
+    for (link, part) in images {
+        let Some(kind) = part.content_type().filter(|c| c.ctype() == "image") else {
+            continue;
+        };
+        if html.contains(&link) {
+            let subtype: String = kind
+                .subtype()
+                .unwrap_or("png")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || "+-.".contains(*c))
+                .collect();
+            let data = STANDARD.encode(part.decoded());
+            html = html.replace(&link, &format!("data:image/{subtype};base64,{data}"));
+        }
+    }
+    html
+}
+
+/// Wraps a sender's HTML with a policy that forbids everything except inline styles and embedded
+/// images, plus remote images if the user asked for them. The policy comes first, so nothing in
+/// the message can load before it applies.
+pub fn html_page(html: &str, remote_images: bool) -> String {
+    let images = if remote_images {
+        "data: https: http:"
+    } else {
+        "data:"
+    };
+    format!(
+        "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+         style-src 'unsafe-inline'; img-src {images}; form-action 'none'; base-uri 'none'\">\
+         <meta charset=\"utf-8\"><style>:root{{color-scheme:light}}\
+         body{{font-family:sans-serif;margin:16px;overflow-wrap:break-word}}\
+         img{{max-width:100%}}</style>{html}"
+    )
+}
+
+/// Whether "Load images" would do anything.
+pub fn has_remote_images(html: &str) -> bool {
+    let html = html.to_ascii_lowercase();
+    let after = |start: &str| {
+        html.match_indices(start).any(|(i, _)| {
+            let rest = html[i + start.len()..].trim_start_matches([' ', '"', '\'', '=', '(']);
+            rest.starts_with("http:") || rest.starts_with("https:") || rest.starts_with("//")
+        })
+    };
+    after("src") || after("srcset") || after("url") || after("background")
+}
+
+fn names(list: AddressList<'_>) -> String {
+    list.mailboxes()
+        .filter_map(|a| a.name().filter(|n| !n.trim().is_empty()).or(a.address()))
+        .map(|n| one_line(n, 100))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A safe file name: no folders, no hidden files, no control characters.
+fn file_name(part: &MessagePart<'_>) -> String {
+    let name = part.attachment_name().unwrap_or_default();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = name.chars().filter(|c| !unprintable(*c)).collect();
+    let name = name.trim().trim_start_matches('.');
+    match (name.is_empty(), part.is_message()) {
+        (false, _) => name.to_owned(),
+        (true, true) => "message.eml".into(),
+        (true, false) => "attachment".into(),
+    }
+}
+
+/// Control characters, and the invisible ones that can disguise a name (`exe.pdf` tricks).
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{34f}' | '\u{ad}')
+}
+
+/// Collapses whitespace and invisible padding, and cuts to `limit` characters.
+fn one_line(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    for word in text
+        .split(|c: char| c.is_whitespace() || unprintable(c))
+        .filter(|w| !w.is_empty())
+    {
+        if count > 0 {
+            out.push(' ');
+            count += 1;
+        }
+        for c in word.chars() {
+            if count >= limit {
+                return out;
+            }
+            out.push(c);
+            count += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIXED: &str = "From: Ann Example <ann@example.com>\r\n\
+To: Bob <bob@example.com>, carol@example.com\r\n\
+Subject: =?utf-8?q?Caf=C3=A9?= plans\r\n\
+Message-ID: <2@example.com>\r\nIn-Reply-To: <1@example.com>\r\nReferences: <0@example.com> <1@example.com>\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello   there</p><img src=\"cid:pic\"><img src=\"https://t.example/x\">\r\n\
+--b\r\nContent-Type: image/png\r\nContent-ID: <pic>\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n\
+--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../../.evil.pdf\"\r\n\r\nPDF\r\n--b--\r\n";
+
+    #[test]
+    fn reads_the_headers() {
+        let m = meta(MIXED.as_bytes());
+        assert_eq!(m.subject, "Café plans");
+        assert_eq!(m.from_name, "Ann Example");
+        assert_eq!(m.to, "Bob, carol@example.com");
+        assert_eq!(m.message_id.as_deref(), Some("2@example.com"));
+        assert_eq!(m.references, ["0@example.com", "1@example.com"]);
+        assert!(m.preview.starts_with("Hello there"), "{}", m.preview);
+        assert!(m.has_attachments);
+    }
+
+    #[test]
+    fn embeds_images_and_lists_real_attachments_safely() {
+        let b = body(MIXED.as_bytes());
+        let html = b.html.unwrap();
+        assert!(html.contains("data:image/png;base64,AAAA"));
+        assert!(has_remote_images(&html));
+        assert_eq!(b.attachments.len(), 1);
+        assert_eq!(b.attachments[0].name, "evil.pdf");
+        assert_eq!(attachment(MIXED.as_bytes(), 0).unwrap(), b"PDF");
+    }
+
+    #[test]
+    fn plain_text_has_no_html() {
+        let b = body(b"Subject: x\r\n\r\nJust text\r\n");
+        assert_eq!(b.html, None);
+        assert_eq!(b.text.trim(), "Just text");
+    }
+
+    #[test]
+    fn policy_comes_before_the_message() {
+        let page = html_page("<img src=https://t.example/x>", false);
+        assert!(page.find("img-src data:;").unwrap() < page.find("t.example").unwrap());
+        assert!(html_page("", true).contains("https:"));
+    }
+
+    #[test]
+    fn rubbish_does_not_panic() {
+        for raw in [
+            &b""[..],
+            b"\0\xff\xfe",
+            b"Content-Type: multipart/mixed\r\n\r\n--",
+        ] {
+            meta(raw);
+            body(raw);
+        }
+    }
+}

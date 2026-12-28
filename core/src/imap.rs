@@ -7,15 +7,22 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::time::Duration;
 
-use async_imap::imap_proto::{AttributeValue, Response, Status};
+use async_imap::imap_proto::{AttributeValue, NameAttribute, Response, Status};
 use async_imap::{Authenticator, Client, Session};
+use base64::Engine;
+use base64::alphabet::Alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
+use crate::accounts::{Security, Server};
+use crate::store::{FolderState, Role};
 use crate::{Error, Result, Secret, tls};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// A message only arrives once it's complete, and a large attachment can take a while.
+const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Debug + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Debug + Send> Stream for T {}
@@ -24,15 +31,30 @@ pub struct Imap<S: Stream = TlsStream<TcpStream>> {
     session: Session<S>,
 }
 
-/// What the message list needs. Fields the server didn't send are empty.
+/// One message as the server described it. Fields it didn't send are empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     pub uid: u32,
     pub flags: Vec<String>,
-    pub modseq: Option<u64>,
+    pub has_flags: bool,
+    pub date: Option<i64>,
     pub gmail_message: Option<u64>,
     pub gmail_thread: Option<u64>,
-    pub gmail_labels: Vec<String>,
+    pub raw: Option<Vec<u8>>,
+}
+
+impl Summary {
+    pub fn seen(&self) -> bool {
+        self.has("\\Seen")
+    }
+
+    pub fn flagged(&self) -> bool {
+        self.has("\\Flagged")
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.flags.iter().any(|f| f.eq_ignore_ascii_case(flag))
+    }
 }
 
 struct Xoauth2 {
@@ -50,10 +72,25 @@ impl Authenticator for Xoauth2 {
 }
 
 async fn timed<T, E: Into<Error>>(work: impl Future<Output = Result<T, E>>) -> Result<T> {
-    tokio::time::timeout(TIMEOUT, work)
+    within(TIMEOUT, work).await
+}
+
+async fn within<T, E: Into<Error>>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T> {
+    tokio::time::timeout(limit, work)
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(Into::into)
+}
+
+/// A plain "no" from the server means the details are wrong, not that something broke.
+fn rejected(error: async_imap::error::Error) -> Error {
+    match error {
+        async_imap::error::Error::No(why) => Error::AuthRejected(why.to_string()),
+        other => other.into(),
+    }
 }
 
 impl Imap {
@@ -61,14 +98,38 @@ impl Imap {
         let stream = timed(tls::connect("imap.gmail.com", 993)).await?;
         Self::xoauth2(stream, address, access_token).await
     }
+
+    pub async fn password(server: &Server, username: &str, password: &Secret) -> Result<Self> {
+        if server.security != Security::Tls {
+            return Err(Error::Tls(
+                "incoming mail needs TLS, usually port 993".into(),
+            ));
+        }
+        let stream = timed(tls::connect(&server.host, server.port)).await?;
+        Self::login(stream, username, password).await
+    }
 }
 
 impl<S: Stream> Imap<S> {
-    pub async fn xoauth2(stream: S, address: &str, access_token: &Secret) -> Result<Self> {
+    async fn greet(stream: S) -> Result<Client<S>> {
         let mut client = Client::new(stream);
         timed(client.read_response())
             .await?
             .ok_or(Error::Disconnected)?;
+        Ok(client)
+    }
+
+    pub async fn login(stream: S, username: &str, password: &Secret) -> Result<Self> {
+        let client = Self::greet(stream).await?;
+        let session = tokio::time::timeout(TIMEOUT, client.login(username, password.expose()))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|(e, _)| rejected(e))?;
+        Ok(Self { session })
+    }
+
+    pub async fn xoauth2(stream: S, address: &str, access_token: &Secret) -> Result<Self> {
+        let client = Self::greet(stream).await?;
         let first = format!(
             "user={address}\x01auth=Bearer {}\x01\x01",
             access_token.expose()
@@ -77,10 +138,7 @@ impl<S: Stream> Imap<S> {
         let session = tokio::time::timeout(TIMEOUT, client.authenticate("XOAUTH2", auth))
             .await
             .map_err(|_| Error::Timeout)?
-            .map_err(|(e, _)| match e {
-                async_imap::error::Error::No(why) => Error::AuthRejected(why.to_string()),
-                other => other.into(),
-            })?;
+            .map_err(|(e, _)| rejected(e))?;
         Ok(Self { session })
     }
 
@@ -90,9 +148,53 @@ impl<S: Stream> Imap<S> {
             .has_str(capability))
     }
 
-    /// Opens a folder read-only and returns how many messages it holds.
-    pub async fn examine(&mut self, folder: &str) -> Result<u32> {
-        Ok(timed(self.session.examine(folder)).await?.exists)
+    /// Opens a folder read-only.
+    pub async fn open(&mut self, folder: &str) -> Result<FolderState> {
+        let mailbox = timed(self.session.examine(folder)).await?;
+        Ok(FolderState {
+            uid_validity: mailbox.uid_validity,
+            uid_next: mailbox.uid_next,
+            modseq: mailbox.highest_modseq,
+            exists: Some(mailbox.exists),
+        })
+    }
+
+    /// The folders worth showing, as `(server name, title, role)`.
+    pub async fn folders(&mut self) -> Result<Vec<(String, String, Role)>> {
+        let id = timed(self.session.run_command("LIST \"\" \"*\"")).await?;
+        let mut list = Vec::new();
+        self.replies(&id, TIMEOUT, |response| {
+            if let Response::MailboxData(async_imap::imap_proto::MailboxDatum::List(entry)) = response
+            {
+                let (name, name_attributes) = (&entry.name, &entry.name_attributes);
+                let has = |a: &NameAttribute<'_>| name_attributes.contains(a);
+                let hidden = name_attributes.iter().any(|a| {
+                    matches!(a, NameAttribute::Extension(e)
+                        if e.eq_ignore_ascii_case("\\NonExistent") || e.eq_ignore_ascii_case("\\Important"))
+                });
+                if hidden || has(&NameAttribute::NoSelect) {
+                    return;
+                }
+                let title = decode_name(name);
+                let role = role(name, &title, name_attributes);
+                let title = match role {
+                    Role::Inbox => "Inbox".to_owned(),
+                    _ => title.trim_start_matches("[Gmail]/").to_owned(),
+                };
+                list.push((name.to_string(), title, role));
+            }
+        })
+        .await?;
+        // Two folders can claim one role, for example by name. The first wins.
+        let mut taken = Vec::new();
+        list.sort_by_key(|(name, _, _): &(String, String, Role)| name.len());
+        for (_, _, role) in &mut list {
+            if *role != Role::Other && taken.contains(role) {
+                *role = Role::Other;
+            }
+            taken.push(*role);
+        }
+        Ok(list)
     }
 
     /// UIDs matching an IMAP search, lowest first.
@@ -105,43 +207,64 @@ impl<S: Stream> Imap<S> {
         Ok(uids)
     }
 
-    /// Fetches flags, plus Gmail's IDs and labels when `gmail` is set. Never marks mail as read.
-    pub async fn uid_fetch(&mut self, uids: &str, gmail: bool) -> Result<Vec<Summary>> {
-        let items = if gmail {
-            "UID FLAGS X-GM-MSGID X-GM-THRID X-GM-LABELS"
-        } else {
-            "UID FLAGS"
-        };
+    /// Fetches `items`, such as `(UID FLAGS)`, handing messages over one at a time to keep memory
+    /// low.
+    pub async fn uid_fetch(
+        &mut self,
+        uids: &str,
+        items: &str,
+        mut each: impl FnMut(Summary),
+    ) -> Result<()> {
         let id = timed(
             self.session
-                .run_command(format!("UID FETCH {uids} ({items})")),
+                .run_command(format!("UID FETCH {uids} {items}")),
         )
         .await?;
-        let mut found = Vec::new();
+        self.replies(&id, BODY_TIMEOUT, |response| {
+            if let Response::Fetch(_, attributes) = response {
+                let summary = summarise(attributes);
+                // Servers may slip in flag updates for other messages, without a UID.
+                if summary.uid != 0 {
+                    each(summary);
+                }
+            }
+        })
+        .await
+    }
+
+    /// Adds a message to a folder.
+    pub async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
+        within(BODY_TIMEOUT, self.session.append(folder, None, None, raw)).await
+    }
+
+    /// Runs a command that has no interesting reply.
+    pub async fn command(&mut self, command: &str) -> Result<()> {
+        timed(self.session.run_command_and_check_ok(command)).await
+    }
+
+    async fn replies(
+        &mut self,
+        id: &async_imap::imap_proto::RequestId,
+        limit: Duration,
+        mut each: impl FnMut(&Response<'_>),
+    ) -> Result<()> {
         loop {
-            let reply = timed(self.session.read_response())
+            let reply = within(limit, self.session.read_response())
                 .await?
                 .ok_or(Error::Disconnected)?;
             match reply.parsed() {
-                Response::Fetch(_, attributes) => {
-                    let summary = summarise(attributes);
-                    // Servers may slip in flag updates for other messages, without a UID.
-                    if summary.uid != 0 {
-                        found.push(summary);
-                    }
-                }
                 Response::Done {
                     tag,
                     status,
                     outcome,
-                } if *tag == id => {
+                } if tag == id => {
                     if *status == Status::Ok {
-                        return Ok(found);
+                        return Ok(());
                     }
-                    let why = outcome.information.as_deref().unwrap_or("fetch refused");
+                    let why = outcome.information.as_deref().unwrap_or("command refused");
                     return Err(async_imap::error::Error::Bad(why.into()).into());
                 }
-                _ => {}
+                other => each(other),
             }
         }
     }
@@ -156,25 +279,88 @@ fn summarise(attributes: &[AttributeValue<'_>]) -> Summary {
     for attribute in attributes {
         match attribute {
             AttributeValue::Uid(uid) => s.uid = *uid,
-            AttributeValue::ModSeq(n) => s.modseq = Some(*n),
             AttributeValue::Flags(flags) => {
+                s.has_flags = true;
                 s.flags = flags.iter().map(ToString::to_string).collect();
+            }
+            AttributeValue::InternalDate(date) => {
+                s.date = chrono::DateTime::parse_from_str(date.trim(), "%d-%b-%Y %H:%M:%S %z")
+                    .ok()
+                    .map(|d| d.timestamp());
             }
             AttributeValue::GmailMsgId(id) => s.gmail_message = Some(*id),
             AttributeValue::GmailThrId(id) => s.gmail_thread = Some(*id),
-            AttributeValue::GmailLabels(labels) => {
-                s.gmail_labels = labels.iter().map(ToString::to_string).collect();
-            }
+            AttributeValue::BodySection {
+                data: Some(data), ..
+            } => s.raw = Some(data.to_vec()),
             _ => {}
         }
     }
     s
 }
 
+/// Uses the server's own labels for special folders, falling back to common names.
+fn role(name: &str, title: &str, attributes: &[NameAttribute<'_>]) -> Role {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return Role::Inbox;
+    }
+    for attribute in attributes {
+        match attribute {
+            NameAttribute::All | NameAttribute::Archive => return Role::Archive,
+            NameAttribute::Drafts => return Role::Drafts,
+            NameAttribute::Junk => return Role::Junk,
+            NameAttribute::Sent => return Role::Sent,
+            NameAttribute::Trash => return Role::Trash,
+            _ => {}
+        }
+    }
+    let title = title.to_lowercase();
+    let last = title.strip_prefix("inbox.").unwrap_or(&title);
+    match last.strip_prefix("inbox/").unwrap_or(last) {
+        "archive" | "archives" => Role::Archive,
+        "drafts" => Role::Drafts,
+        "junk" | "spam" | "junk email" => Role::Junk,
+        "sent" | "sent items" | "sent messages" | "sent mail" => Role::Sent,
+        "trash" | "deleted items" | "deleted messages" | "bin" => Role::Trash,
+        _ => Role::Other,
+    }
+}
+
+/// Folder names travel in "modified UTF-7": `&` starts a base64 run of UTF-16, ended by `-`.
+fn decode_name(name: &str) -> String {
+    let alphabet =
+        Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,")
+            .expect("64 characters");
+    let config = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true);
+    let engine = GeneralPurpose::new(&alphabet, config);
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let Some((run, tail)) = after.split_once('-') else {
+            return name.to_owned();
+        };
+        if run.is_empty() {
+            out.push('&');
+        } else {
+            let Ok(bytes) = engine.decode(run) else {
+                return name.to_owned();
+            };
+            let units = bytes
+                .chunks_exact(2)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]));
+            out.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')));
+        }
+        rest = tail;
+    }
+    out + rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
@@ -215,7 +401,10 @@ mod tests {
         let mut imap = Imap::xoauth2(stream, "ann@example.com", &Secret::new("tok"))
             .await
             .unwrap();
-        let found = imap.uid_fetch("7", true).await.unwrap();
+        let mut found = Vec::new();
+        imap.uid_fetch("7", "(UID FLAGS X-GM-THRID)", |m| found.push(m))
+            .await
+            .unwrap();
         assert_eq!(
             found.len(),
             1,
@@ -224,7 +413,7 @@ mod tests {
         assert_eq!(found[0].uid, 7);
         assert_eq!(found[0].gmail_thread, Some(1278455344230334865));
         assert_eq!(found[0].gmail_message, Some(1278455344230334866));
-        assert_eq!(found[0].gmail_labels.len(), 2);
+        assert!(found[0].seen());
 
         let heard = task.await.unwrap();
         assert!(heard[0].ends_with("AUTHENTICATE XOAUTH2"));
@@ -256,6 +445,16 @@ mod tests {
         let mut imap = Imap::xoauth2(stream, "a@example.com", &Secret::new("t"))
             .await
             .unwrap();
-        assert!(imap.uid_fetch("1", false).await.is_err());
+        assert!(imap.uid_fetch("1", "(UID)", |_| ()).await.is_err());
+    }
+
+    #[test]
+    fn folder_names_and_roles() {
+        assert_eq!(decode_name("Entw&APw-rfe"), "Entwürfe");
+        assert_eq!(decode_name("R&-D"), "R&D");
+        assert_eq!(decode_name("broken&"), "broken&");
+        assert_eq!(role("x", "x", &[NameAttribute::Trash]), Role::Trash);
+        assert_eq!(role("INBOX.Sent", "INBOX.Sent", &[]), Role::Sent);
+        assert_eq!(role("Sent things", "Sent things", &[]), Role::Other);
     }
 }
