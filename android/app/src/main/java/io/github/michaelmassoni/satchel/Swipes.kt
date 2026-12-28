@@ -208,7 +208,7 @@ fun MoveSheet(model: Model) {
                 Destination("New folder…", R.drawable.lu_folder_plus, 0) {
                     model.moving = null
                     val account = moving.chosen.firstOrNull()?.account
-                    if (account != null) model.newFolder = NewFolder(account, moving.chosen)
+                    if (account != null) model.folderChange = FolderChange.New(account, moving.chosen)
                 }
             }
             items(moving.folders, key = { it.id }) { folder ->

@@ -15,8 +15,7 @@ selecting several messages, marking spam, choosing how far back to download.
 - Done: writing, drafts, sharing into Satchel (being tried on a real phone)
 - Done: selecting several, search, emptying spam (being tried on a real phone)
 - Done: account colours, new folders, notifications with buttons (being tried on a real phone)
-- Preferences: combined folders, how far back to download
-- Renaming and moving folders
+- Done: combined folders, how far back to download, renaming and moving folders (being tried on a real phone)
 
 ## Later, if publishing
 - Flatpak, Google verification

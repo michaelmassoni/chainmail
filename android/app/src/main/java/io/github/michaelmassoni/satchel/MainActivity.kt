@@ -194,7 +194,7 @@ private fun Screens(model: Model) {
     BackHandler(model.writing != null) { model.closeWriting() }
     Cover(model.writing) { Composer(model, it) }
     MoveSheet(model)
-    model.newFolder?.let { NewFolderDialog(model, it) }
+    model.folderChange?.let { FolderDialog(model, it) }
     // Clear of the buttons at the bottom.
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(bottom = 72.dp), Alignment.BottomCenter) {
         UndoBar(model)

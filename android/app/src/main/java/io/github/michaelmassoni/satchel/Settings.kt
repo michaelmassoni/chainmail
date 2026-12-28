@@ -83,6 +83,7 @@ import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Place
 import uniffi.satchel_ffi.Satchel
 import uniffi.satchel_ffi.Servers
+import uniffi.satchel_ffi.dayChoices
 import uniffi.satchel_ffi.Status
 import uniffi.satchel_ffi.findServers
 
@@ -106,6 +107,7 @@ fun Sheet(title: String, back: (() -> Unit)?, content: @Composable () -> Unit) =
 @Composable
 fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAIL }) {
     val statuses by model.app.statuses.collectAsState()
+    LaunchedEffect(Unit) { model.loadPreferences() }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Heading("Accounts")
         for (account in model.accounts.orEmpty()) {
@@ -115,22 +117,39 @@ fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAI
         Heading("Swipes")
         SwipeLine("Swipe right", model.swipeRight) { model.setSwipe(true, it) }
         SwipeLine("Swipe left", model.swipeLeft) { model.setSwipe(false, it) }
+        model.days?.let { now ->
+            Heading("Offline mail")
+            val choices = remember { dayChoices() }
+            val all = choices.last()
+            ChoiceLine(
+                "Download",
+                choices.find { it >= now } ?: all,
+                choices,
+                { if (it == all) "All mail" else if (it == 365L) "1 year" else "$it days" },
+                model::download,
+            )
+            Note(
+                "For your inboxes, sent mail and the folders you open. Older mail stays on the " +
+                    "server, where search can find it. Choosing less removes nothing.",
+            )
+        }
+        if (model.accounts.orEmpty().size > 1) {
+            Heading("Combined folders")
+            Note("One list for all your accounts, at the top of the sidebar")
+            for (kind in listOf(
+                Kind.INBOX, Kind.DRAFTS, Kind.SENT, Kind.ARCHIVE, Kind.SPAM, Kind.TRASH,
+            )) {
+                SwitchLine(allOf(kind), null, kind in model.combinedChoices) { model.combine(kind, it) }
+            }
+        }
         if (canDarken) {
             Heading("Dark mode")
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .toggleable(model.originalColours, role = Role.Switch) { model.keepColours(it) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                Arrangement.spacedBy(16.dp),
-                Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Keep original colours")
-                    Dim("Show formatted mail as it was designed, even in dark mode")
-                }
-                Switch(model.originalColours, null)
-            }
+            SwitchLine(
+                "Keep original colours",
+                "Show formatted mail as it was designed, even in dark mode",
+                model.originalColours,
+                model::keepColours,
+            )
         }
         Heading("Background mail")
         Permissions(Modifier.padding(horizontal = 16.dp))
@@ -157,29 +176,58 @@ private fun Line(title: String, text: String?, go: () -> Unit) = Column(
 }
 
 @Composable
-private fun SwipeLine(title: String, now: Swipe, choose: (Swipe) -> Unit) {
+private fun Note(text: String) = Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Dim(text) }
+
+@Composable
+private fun SwitchLine(title: String, text: String?, on: Boolean, change: (Boolean) -> Unit) = Row(
+    Modifier
+        .fillMaxWidth()
+        .toggleable(on, role = Role.Switch, onValueChange = change)
+        .padding(horizontal = 16.dp, vertical = if (text == null) 6.dp else 12.dp),
+    Arrangement.spacedBy(16.dp),
+    Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f)) {
+        Text(title)
+        text?.let { Dim(it) }
+    }
+    Switch(on, null)
+}
+
+@Composable
+private fun SwipeLine(title: String, now: Swipe, choose: (Swipe) -> Unit) =
+    ChoiceLine(title, now, Swipe.entries, Swipe::title, choose)
+
+@Composable
+private fun <T> ChoiceLine(
+    title: String,
+    now: T,
+    choices: List<T>,
+    name: (T) -> String,
+    choose: (T) -> Unit,
+) {
     var asking by remember { mutableStateOf(false) }
-    Line(title, now.title) { asking = true }
+    Line(title, name(now)) { asking = true }
     if (!asking) return
     AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text(title) },
         text = {
             Column(Modifier.selectableGroup()) {
-                for (swipe in Swipe.entries) {
+                for (one in choices) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .selectable(swipe == now, role = Role.RadioButton) {
+                            .selectable(one == now, role = Role.RadioButton) {
                                 asking = false
-                                choose(swipe)
+                                choose(one)
                             }
                             .padding(vertical = 12.dp),
                         Arrangement.spacedBy(16.dp),
                         Alignment.CenterVertically,
                     ) {
-                        RadioButton(swipe == now, null)
-                        Text(swipe.title)
+                        RadioButton(one == now, null)
+                        Text(name(one))
                     }
                 }
             }

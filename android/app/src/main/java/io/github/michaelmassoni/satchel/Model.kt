@@ -75,8 +75,25 @@ data class Done(
 /** Conversations waiting for a folder to be chosen. */
 data class Moving(val chosen: List<Chosen>, val folders: List<Folder>)
 
-/** A folder being made. What's chosen then goes into it. */
-data class NewFolder(val account: String, val chosen: List<Chosen> = emptyList())
+/** What's being done to a folder. */
+sealed interface FolderChange {
+    val account: String
+
+    /** What's chosen then goes into it. */
+    data class New(
+        override val account: String,
+        val chosen: List<Chosen> = emptyList(),
+        val inside: Long? = null,
+    ) : FolderChange
+
+    data class Rename(val folder: Folder) : FolderChange {
+        override val account get() = folder.account
+    }
+
+    data class Move(val folder: Folder) : FolderChange {
+        override val account get() = folder.account
+    }
+}
 
 /** What's on screen. Everything slow happens in the core, off the main thread. */
 class Model(application: Application) : AndroidViewModel(application) {
@@ -113,7 +130,7 @@ class Model(application: Application) : AndroidViewModel(application) {
     /** The account whose settings are open. */
     var account by mutableStateOf<String?>(null)
     var moving by mutableStateOf<Moving?>(null)
-    var newFolder by mutableStateOf<NewFolder?>(null)
+    var folderChange by mutableStateOf<FolderChange?>(null)
 
     private val choices = application.getSharedPreferences("choices", Context.MODE_PRIVATE)
     var swipeRight by mutableStateOf(savedSwipe("swipe-right", Swipe.MOVE))
@@ -448,23 +465,52 @@ class Model(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** False if it couldn't, which has then been said. */
-    suspend fun create(new: NewFolder, inside: Long?, title: String): Boolean {
-        val mail = app.mail.value ?: return false
+    /** Returns when it's done, or when it couldn't be, which has then been said. */
+    suspend fun change(change: FolderChange, inside: Long?, title: String) {
+        val mail = app.mail.value ?: return
         // Not tied to the dialog: turning the phone mustn't stop this halfway.
-        return viewModelScope.async {
+        viewModelScope.launch {
             var id: Long? = null
-            io { id = mail.createFolder(new.account, inside, title) } ?: return@async false
-            if (newFolder == new) newFolder = null
+            io {
+                when (change) {
+                    is FolderChange.New -> id = mail.createFolder(change.account, inside, title)
+                    is FolderChange.Rename -> mail.renameFolder(change.folder.id, title)
+                    is FolderChange.Move -> mail.moveFolder(change.folder.id, inside)
+                }
+            } ?: return@launch
+            if (folderChange == change) folderChange = null
             reload(mail)
+            if (change !is FolderChange.New) return@launch
             val to = id
             when {
-                new.chosen.isEmpty() -> say("Created $title")
-                to != null -> act(new.chosen, Action.Move(to))
+                change.chosen.isEmpty() -> say("Created $title")
+                to != null -> act(change.chosen, Action.Move(to))
                 else -> say("Created $title, but nothing was moved")
             }
-            true
-        }.await()
+        }.join()
+    }
+
+    /** Null until the settings have been opened. */
+    var days by mutableStateOf<Long?>(null)
+        private set
+    var combinedChoices by mutableStateOf(emptyList<Kind>())
+        private set
+
+    suspend fun loadPreferences() {
+        val mail = app.mail.value ?: return
+        days = io { mail.days() }
+        combinedChoices = io { mail.combinedChoices() } ?: return
+    }
+
+    fun download(wanted: Long) = withMail {
+        io { it.setDays(wanted) }
+        loadPreferences()
+    }
+
+    fun combine(kind: Kind, on: Boolean) = withMail {
+        io { it.combine(kind, on) }
+        loadPreferences()
+        reload(it)
     }
 
     fun chooseFolder(chosen: List<Chosen>) = withMail {

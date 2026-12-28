@@ -327,7 +327,7 @@ impl<S: Stream> Imap<S> {
         }
     }
 
-    /// Says so plainly if a folder couldn't get a name because another has it.
+    /// Says plainly why a folder couldn't get a name: another has it, or in the server's words.
     async fn explain(&mut self, error: Error, name: &str) -> Error {
         if error.is_refusal()
             && let Ok(folders) = self.folders().await
@@ -335,7 +335,10 @@ impl<S: Stream> Imap<S> {
         {
             return Error::BadFolderName("There's already a folder with that name");
         }
-        error
+        match refusal(&error.to_string()) {
+            Some(why) => Error::Refused(format!("The mail server refused: {why}")),
+            None => error,
+        }
     }
 
     /// The server's name for a folder called `title` inside `parent`, and the separator.
@@ -678,9 +681,34 @@ fn decode_name(name: &str) -> String {
     out + rest
 }
 
+/// The server's sentence, out of how the library prints a refusal: `info: Some("[CODE] Sentence")`.
+fn refusal(printed: &str) -> Option<&str> {
+    let (_, info) = printed.split_once("info: Some(\"")?;
+    let info = info.rsplit_once("\")")?.0;
+    let code = info
+        .starts_with('[')
+        .then(|| info.split_once("] "))
+        .flatten();
+    Some(code.map_or(info, |(_, rest)| rest)).filter(|why| !why.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_put_in_the_servers_words() {
+        let no = |info: &str| {
+            let printed = format!("code: None, info: Some({info:?})");
+            Error::from(async_imap::error::Error::No(printed)).to_string()
+        };
+        assert_eq!(refusal(&no("[CANNOT] Not here")), Some("Not here"));
+        assert_eq!(
+            refusal(&no("Too long (Failure)")),
+            Some("Too long (Failure)")
+        );
+        assert_eq!(refusal("the connection was lost"), None);
+    }
     use base64::engine::general_purpose::STANDARD;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 

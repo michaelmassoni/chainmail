@@ -37,9 +37,8 @@ Needs Android 12 or newer. Install it with [Obtainium](https://obtainium.imranr.
 - **Filter APKs by regular expression:** `^satchel-android-`
 - **Filter release titles by regular expression:** `^Satchel Android `
 
-It does what the desktop app does, with swipes and sharing from other apps. Still missing: renaming
-and moving folders, and choosing how much mail to download and which folders to combine. Gmail needs
-Google Play services and [one more step](docs/gmail-setup.md#android).
+It does what the desktop app does, with swipes and sharing from other apps. Gmail needs Google Play
+services and [one more step](docs/gmail-setup.md#android).
 
 ## Status
 

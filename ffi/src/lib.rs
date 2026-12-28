@@ -9,13 +9,15 @@ mod writing;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use satchel_core::accounts::{
-    Account, COLOURS, Login, Paths, Preferences, Security, Server, Settings, is_public_domain,
+    ALL_DAYS, Account, COLOURS, Login, Paths, Preferences, Security, Server, Settings,
+    is_public_domain,
 };
 use satchel_core::compose;
 use satchel_core::engine::{self, Engine, Event};
-use satchel_core::imap::Imap;
+use satchel_core::imap::{self, Imap};
 use satchel_core::keyring::{self, Kind as SecretKind, Vault};
 use satchel_core::store::{Role, Store, Target, View};
+use satchel_core::sync::DAYS;
 use satchel_core::{Error, Secret, autoconfig, message};
 
 uniffi::setup_scaffolding!();
@@ -150,6 +152,12 @@ pub struct AccountInfo {
     pub any_address: bool,
     /// Which of `colours()`.
     pub colour: u32,
+}
+
+/// The choices for how many days of mail to download. The last is all of it.
+#[uniffi::export]
+pub fn day_choices() -> Vec<i64> {
+    vec![30, DAYS, 365, ALL_DAYS]
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -620,6 +628,34 @@ impl Satchel {
             .collect()
     }
 
+    /// The same as chosen in the settings, even while there's only one account.
+    pub fn combined_choices(&self) -> Vec<Kind> {
+        let preferences = lock(&self.preferences);
+        let chosen = preferences.combined_folders.iter();
+        chosen.map(|r| kind_of(*r)).collect()
+    }
+
+    pub fn combine(&self, kind: Kind, on: bool) -> Result<()> {
+        let mut preferences = lock(&self.preferences);
+        preferences.combine(role_of(kind), on);
+        Ok(self.paths.save_preferences(&preferences)?)
+    }
+
+    /// How many days of mail are downloaded.
+    pub fn days(&self) -> i64 {
+        lock(&self.preferences).days
+    }
+
+    /// Choosing more fetches it. Choosing less removes nothing.
+    pub fn set_days(&self, days: i64) -> Result<()> {
+        {
+            let mut preferences = lock(&self.preferences);
+            preferences.days = days;
+            self.paths.save_preferences(&preferences)?;
+        }
+        Ok(lock(&self.engine).set_days(days)?)
+    }
+
     pub fn folders(&self) -> Result<Vec<Folder>> {
         let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
         let store = lock(&self.store);
@@ -826,6 +862,20 @@ impl Satchel {
         wait(created)
     }
 
+    /// Renames one of your own folders. What's on this device is kept.
+    pub fn rename_folder(&self, folder: i64, title: String) -> Result<()> {
+        self.change_folder(folder, imap::Place::Same, Some(title))
+    }
+
+    /// Puts one of your own folders inside another, or inside none.
+    pub fn move_folder(&self, folder: i64, inside: Option<i64>) -> Result<()> {
+        let place = match inside {
+            None => imap::Place::Top,
+            Some(id) => imap::Place::Inside(self.own_folder(id)?.1.name),
+        };
+        self.change_folder(folder, place, None)
+    }
+
     /// Does something to conversations here at once. The server isn't told until `settle`, so it
     /// can be undone until then. Only the latest action can: this settles the one before. Nothing
     /// is returned if there was nothing to do.
@@ -938,6 +988,28 @@ impl Satchel {
             }
         });
         Ok(())
+    }
+
+    fn own_folder(&self, id: i64) -> Result<(Account, satchel_core::store::Folder)> {
+        let accounts = lock(&self.accounts).clone();
+        let store = lock(&self.store);
+        for account in accounts {
+            let mut folders = store.folders(&account.id())?.into_iter();
+            if let Some(folder) = folders.find(|f| f.id == id && f.role == Role::Other) {
+                return Ok((account, folder));
+            }
+        }
+        Err(Problem::Failed("That folder has gone".into()))
+    }
+
+    /// Keeps its name unless there's a new one.
+    fn change_folder(&self, id: i64, place: imap::Place, title: Option<String>) -> Result<()> {
+        let (account, folder) = self.own_folder(id)?;
+        // A title can also hold a parent that isn't in the list.
+        let own = folder.title.rsplit('/').next().unwrap_or_default();
+        let title = title.unwrap_or_else(|| own.to_owned());
+        let changed = lock(&self.engine).rename_folder(&account, folder.name, place, title);
+        wait(changed)
     }
 
     /// The folders a place covers.
@@ -1101,6 +1173,18 @@ mod tests {
             settings: Settings::default(),
         });
         assert!(mail.empty_spam(inbox).is_err(), "the inbox isn't spam");
+        // Only your own folders can be renamed or moved.
+        let id = mail.folders().unwrap()[0].id;
+        assert!(mail.rename_folder(id, "Post".into()).is_err());
+        assert!(mail.move_folder(id, None).is_err());
+
+        assert_eq!(mail.combined_choices(), [Kind::Inbox, Kind::Sent]);
+        mail.combine(Kind::Sent, false).unwrap();
+        mail.combine(Kind::Trash, true).unwrap();
+        mail.set_days(365).unwrap();
+        let saved = mail.paths.load_preferences();
+        assert_eq!(saved.combined_folders, [Role::Inbox, Role::Trash]);
+        assert_eq!((mail.days(), saved.days), (365, 365));
         assert_eq!(listed().len(), 2);
 
         // What's found says where it is, because that's what actions apply to.

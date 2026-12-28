@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -479,9 +480,13 @@ private fun Folders(model: Model, drawer: DrawerState) {
                             for (line in arrange(folders, model.closed)) {
                                 val f = line.folder
                                 val chosen = model.place == Place.Folder(f.id)
+                                var held by remember(f.id) { mutableStateOf(false) }
+                                Box { FolderMenu(model, f, held) { held = false } }
                                 Destination(
                                     f.title, f.kind, f.depth.toInt(), line.unread, chosen,
                                     line.shut, { model.toggle(keyOf(f)) },
+                                    // Only your own ones can be changed.
+                                    if (f.kind == Kind.OTHER) ({ held = true }) else null,
                                 ) { go(Place.Folder(f.id)) }
                             }
                         }
@@ -505,21 +510,41 @@ private fun Folders(model: Model, drawer: DrawerState) {
 
 @Composable
 private fun AccountMenu(model: Model, address: String, open: Boolean, close: () -> Unit) =
-    DropdownMenu(open, close, offset = DpOffset(28.dp, 48.dp)) {
-        @Composable
-        fun choice(text: String, icon: Int, run: () -> Unit) = DropdownMenuItem(
-            text = { Text(text) },
-            onClick = { close(); run() },
-            leadingIcon = { Icon(painterResource(icon), null, Modifier.size(20.dp)) },
-        )
+    HeldMenu(open, close) { choice ->
         choice("New folder…", R.drawable.lu_folder_plus) {
-            model.newFolder = NewFolder(address.lowercase())
+            model.folderChange = FolderChange.New(address.lowercase())
         }
         choice("Account settings", R.drawable.lu_settings) {
             model.account = address
             model.screen = Screen.ACCOUNT
         }
     }
+
+@Composable
+private fun FolderMenu(model: Model, folder: Folder, open: Boolean, close: () -> Unit) =
+    HeldMenu(open, close) { choice ->
+        choice("New folder inside…", R.drawable.lu_folder_plus) {
+            model.folderChange = FolderChange.New(folder.account, inside = folder.id)
+        }
+        choice("Rename…", R.drawable.lu_compose) { model.folderChange = FolderChange.Rename(folder) }
+        choice("Move…", R.drawable.lu_move) { model.folderChange = FolderChange.Move(folder) }
+    }
+
+/** What a long press on a line of the sidebar offers, just below it. */
+@Composable
+private fun HeldMenu(
+    open: Boolean,
+    close: () -> Unit,
+    content: @Composable (choice: @Composable (String, Int, () -> Unit) -> Unit) -> Unit,
+) = DropdownMenu(open, close, offset = DpOffset(28.dp, 48.dp)) {
+    content { text, icon, run ->
+        DropdownMenuItem(
+            text = { Text(text) },
+            onClick = { close(); run() },
+            leadingIcon = { Icon(painterResource(icon), null, Modifier.size(20.dp)) },
+        )
+    }
+}
 
 /** A folder that's listed. `shut` is null if there's nothing inside it. */
 private class Line(val folder: Folder, val shut: Boolean?, val unread: UInt)
@@ -562,28 +587,44 @@ private fun Destination(
     chosen: Boolean,
     shut: Boolean? = null,
     toggle: () -> Unit = {},
+    hold: (() -> Unit)? = null,
     go: () -> Unit,
-) = NavigationDrawerItem(
-    label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-    selected = chosen,
-    onClick = go,
-    modifier = Modifier
-        .padding(NavigationDrawerItemDefaults.ItemPadding)
-        // Past a few levels, indenting further would leave no room for the name.
-        .padding(start = 16.dp * depth.coerceAtMost(4)),
-    icon = { Icon(painterResource(iconOf(kind)), null, Modifier.size(20.dp)) },
-    badge = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (unread > 0u && counts(kind)) Text("$unread")
-            if (shut != null) {
-                IconButton(
-                    onClick = toggle,
-                    // In line with the accounts' arrows.
-                    Modifier.offset(x = 24.dp).semantics {
-                        contentDescription = if (shut) "Show folders in $title" else "Hide folders in $title"
-                    },
-                ) { Arrow(shut) }
-            }
+) {
+    // Looks like NavigationDrawerItem, which can't be long-pressed.
+    val colours = MaterialTheme.colorScheme
+    val front = if (chosen) colours.onSecondaryContainer else colours.onSurfaceVariant
+    Row(
+        Modifier
+            .padding(NavigationDrawerItemDefaults.ItemPadding)
+            // Past a few levels, indenting further would leave no room for the name.
+            .padding(start = 16.dp * depth.coerceAtMost(4))
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(CircleShape)
+            .background(if (chosen) colours.secondaryContainer else Color.Transparent)
+            .combinedClickable(onLongClickLabel = hold?.let { "More" }, onLongClick = hold, onClick = go)
+            .semantics { selected = chosen }
+            .padding(start = 16.dp, end = 24.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(iconOf(kind)), null, Modifier.size(20.dp), front)
+        Text(
+            title,
+            Modifier.weight(1f),
+            color = front,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (unread > 0u && counts(kind)) Text("$unread", color = front)
+        if (shut != null) {
+            IconButton(
+                onClick = toggle,
+                // In line with the accounts' arrows.
+                Modifier.offset(x = 24.dp).semantics {
+                    contentDescription = if (shut) "Show folders in $title" else "Hide folders in $title"
+                },
+            ) { Arrow(shut) }
         }
-    },
-)
+    }
+}
