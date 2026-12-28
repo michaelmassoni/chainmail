@@ -1,0 +1,284 @@
+package io.github.michaelmassoni.satchel
+
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import uniffi.satchel_ffi.Attachment
+import uniffi.satchel_ffi.Body
+import uniffi.satchel_ffi.Message
+import uniffi.satchel_ffi.Piece
+
+/** Earlier messages beyond this many are folded away until asked for. */
+private const val EARLIER = 3
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Reader(model: Model, opened: Opened) {
+    val bar = TopAppBarDefaults.pinnedScrollBehavior()
+    Scaffold(
+        Modifier.nestedScroll(bar.nestedScrollConnection),
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = model::close) {
+                        Icon(painterResource(R.drawable.lu_back), "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = model::markUnread) {
+                        Icon(painterResource(R.drawable.lu_unread), "Mark as unread")
+                    }
+                },
+                scrollBehavior = bar,
+            )
+        },
+    ) { inside ->
+        key(opened.account, opened.thread) {
+            var all by rememberSaveable { mutableStateOf(false) }
+            val messages = opened.messages
+            val folded = if (all) 0 else (messages.size - 1 - EARLIER).coerceAtLeast(0)
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(inside),
+            ) {
+                SelectionContainer {
+                    Text(
+                        opened.subject.ifEmpty { "(no subject)" },
+                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+                if (folded > 1) {
+                    TextButton(onClick = { all = true }, Modifier.padding(horizontal = 4.dp)) {
+                        Text("Show $folded earlier messages")
+                    }
+                }
+                messages.drop(if (folded > 1) folded else 0).forEach { message ->
+                    key(message.id) {
+                        HorizontalDivider()
+                        val current = opened.current == message.id
+                        Heading(message, current) { model.choose(message) }
+                        if (current) opened.body?.let { Contents(model, message, it) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Heading(message: Message, current: Boolean, choose: () -> Unit) {
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = if (current) "Close" else "Read", onClick = choose)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                message.from,
+                Modifier.weight(1f),
+                fontWeight = if (message.unread) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!current) Text(shortDate(message.date), color = dim, style = small)
+        }
+        if (current) {
+            // The real address is always visible, because the name can say anything.
+            if (message.address != message.from) Text(message.address, color = dim, style = small)
+            if (message.recipients.isNotEmpty()) {
+                Text("To ${message.recipients}", color = dim, style = small)
+            }
+            Text(fullDate(message.date), color = dim, style = small)
+        } else {
+            Text(
+                message.preview,
+                color = dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = small,
+            )
+        }
+    }
+}
+
+private fun fullDate(seconds: Long): String = Instant.ofEpochSecond(seconds)
+    .atZone(ZoneId.systemDefault())
+    .format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT))
+
+@Composable
+private fun Contents(model: Model, message: Message, body: Body) {
+    body.attachments.forEach { AttachmentRow(model, message.id, it) }
+    if (body.remote && !body.allowed) BlockedImages(model, message, body)
+    val page = body.page
+    if (page != null) {
+        // Always light: forcing dark colours onto someone's design often makes it unreadable.
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            RoundedCornerShape(12.dp),
+            Color.White,
+        ) { Page(page, body.allowed) }
+    } else {
+        SelectionContainer {
+            Text(
+                plainText(body.text),
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun plainText(pieces: List<Piece>) = buildAnnotatedString {
+    val context = LocalContext.current
+    val dim = SpanStyle(MaterialTheme.colorScheme.onSurfaceVariant)
+    val link = TextLinkStyles(
+        SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline),
+    )
+    for (piece in pieces) {
+        if (piece.link) {
+            val target = LinkAnnotation.Clickable(piece.text, link) {
+                openLink(context, piece.text)
+            }
+            withLink(target) { append(piece.text) }
+        } else if (piece.quoted) {
+            withStyle(dim) { append(piece.text) }
+        } else {
+            append(piece.text)
+        }
+    }
+}
+
+@Composable
+private fun BlockedImages(model: Model, message: Message, body: Body) {
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Remote images are blocked",
+            Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = { model.loadImages(message) }) { Text("Load images") }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(painterResource(R.drawable.lu_down), "Always load", Modifier.size(18.dp))
+            }
+            DropdownMenu(menu, { menu = false }) {
+                for (sender in body.trust) {
+                    val who = if (sender.startsWith('@')) "everyone at ${sender.drop(1)}" else sender
+                    DropdownMenuItem(
+                        text = { Text("Always load from $who") },
+                        onClick = {
+                            menu = false
+                            model.trust(message, sender)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentRow(model: Model, message: Long, a: Attachment) {
+    val context = LocalContext.current
+    val save = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(typeOf(a)),
+    ) { to -> if (to != null) saveAttachment(model, message, a, to) }
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        RoundedCornerShape(12.dp),
+        MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            Modifier
+                .clickable(onClickLabel = "Open") {
+                    // It could be a program. Saving it is a separate, deliberate step.
+                    if (isApp(a)) model.say("Apps can't be opened from mail. Save it if you trust the sender.")
+                    else openAttachment(model, message, a)
+                }
+                .padding(start = 12.dp),
+            Arrangement.spacedBy(12.dp),
+            Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.lu_attachment), null, Modifier.size(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    a.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    Formatter.formatShortFileSize(context, a.size.toLong()),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            IconButton(onClick = { save.launch(a.name) }) {
+                Icon(painterResource(R.drawable.lu_download), "Save", Modifier.size(20.dp))
+            }
+        }
+    }
+}

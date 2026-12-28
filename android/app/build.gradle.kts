@@ -7,7 +7,7 @@ plugins {
 }
 
 // In step with ffi/Cargo.toml.
-val appVersion = "0.1.0"
+val appVersion = "0.2.0"
 
 android {
     namespace = "io.github.michaelmassoni.satchel"

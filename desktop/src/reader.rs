@@ -465,7 +465,7 @@ fn show_text(view: &gtk::TextView, text: &str) {
     for line in text.split_inclusive('\n') {
         let quoted = line.starts_with('>');
         let mut rest = line;
-        while let Some((start, end)) = find_link(rest) {
+        while let Some((start, end)) = message::find_link(rest) {
             insert(&buffer, &rest[..start], quoted.then_some(&quote));
             insert(&buffer, &rest[start..end], Some(&link));
             rest = &rest[end..];
@@ -481,23 +481,6 @@ fn insert(buffer: &gtk::TextBuffer, text: &str, tag: Option<&gtk::TextTag>) {
         Some(tag) => buffer.insert_with_tags(&mut end, text, &[tag]),
         None => buffer.insert(&mut end, text),
     }
-}
-
-/// The byte range of the first web address in `text`.
-fn find_link(text: &str) -> Option<(usize, usize)> {
-    let start = ["https://", "http://"]
-        .iter()
-        .filter_map(|s| text.find(s))
-        .min()?;
-    let stop = |c: char| c.is_whitespace() || "<>\"".contains(c);
-    let link = &text[start..];
-    let link = &link[..link.find(stop).unwrap_or(link.len())];
-    // Punctuation at the end belongs to the sentence, unless it closes a bracket in the link.
-    let mut link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
-    if link.ends_with(')') && !link.contains('(') {
-        link = link.trim_end_matches(')');
-    }
-    Some((start, start + link.len()))
 }
 
 fn make_links_clickable(view: &gtk::TextView) {
@@ -536,24 +519,4 @@ fn make_links_clickable(view: &gtk::TextView) {
         }
     });
     view.add_controller(motion);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn links_end_where_people_expect() {
-        let link = |t: &'static str| find_link(t).map(|(a, b)| &t[a..b]);
-        assert_eq!(
-            link("See https://a.example/x."),
-            Some("https://a.example/x")
-        );
-        assert_eq!(link("(http://a.example)"), Some("http://a.example"));
-        assert_eq!(
-            link("<https://a.example/B_(c)>"),
-            Some("https://a.example/B_(c)")
-        );
-        assert_eq!(link("no links"), None);
-    }
 }

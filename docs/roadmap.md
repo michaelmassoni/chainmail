@@ -9,8 +9,8 @@ selecting several messages, marking spam, choosing how far back to download.
 - Fix what comes up while using it instead of Thunderbird
 
 ## Android
-- Test app: sign-in and background mail (being tried on a real phone)
-- Reading: list, conversations, HTML mail, attachments
+- Done: sign-in and background mail (works on a real phone)
+- Done: reading, with folders, conversations, HTML mail and attachments (being tried on a real phone)
 - Archive, delete, move, spam, with swipes and Undo
 - Writing, drafts, sharing into Satchel. Sending must also retry once with a fresh Google token
 - Search, preferences

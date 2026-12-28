@@ -6,12 +6,14 @@ mod android;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use satchel_core::accounts::{Account, Login, Paths, Security, Server, Settings};
+use satchel_core::accounts::{
+    Account, Login, Paths, Preferences, Security, Server, Settings, is_public_domain,
+};
 use satchel_core::engine::{self, Engine, Event};
 use satchel_core::imap::Imap;
-use satchel_core::keyring::{self, Kind, Vault};
+use satchel_core::keyring::{self, Kind as SecretKind, Vault};
 use satchel_core::store::{Role, Store, View};
-use satchel_core::{Error, Secret, autoconfig};
+use satchel_core::{Error, Secret, autoconfig, message};
 
 uniffi::setup_scaffolding!();
 
@@ -73,20 +75,20 @@ pub trait Secrets: Send + Sync {
 
 struct AppVault(Arc<dyn Secrets>);
 
-fn key(address: &str, kind: Kind) -> String {
+fn key(address: &str, kind: SecretKind) -> String {
     format!("{} {}", kind.id(), address.to_lowercase())
 }
 
 impl Vault for AppVault {
-    fn save(&self, address: &str, kind: Kind, secret: &Secret) -> satchel_core::Result<()> {
+    fn save(&self, address: &str, kind: SecretKind, secret: &Secret) -> satchel_core::Result<()> {
         Ok(self.0.save(key(address, kind), secret.expose().into())?)
     }
 
-    fn load(&self, address: &str, kind: Kind) -> satchel_core::Result<Option<Secret>> {
+    fn load(&self, address: &str, kind: SecretKind) -> satchel_core::Result<Option<Secret>> {
         Ok(self.0.load(key(address, kind))?.map(Secret::new))
     }
 
-    fn forget(&self, address: &str, kind: Kind) -> satchel_core::Result<()> {
+    fn forget(&self, address: &str, kind: SecretKind) -> satchel_core::Result<()> {
         Ok(self.0.forget(key(address, kind))?)
     }
 
@@ -145,15 +147,131 @@ pub struct Servers {
     pub smtp_tls: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Kind {
+    Inbox,
+    Drafts,
+    Sent,
+    Archive,
+    Spam,
+    Trash,
+    Other,
+}
+
+const KINDS: [(Kind, Role); 7] = [
+    (Kind::Inbox, Role::Inbox),
+    (Kind::Drafts, Role::Drafts),
+    (Kind::Sent, Role::Sent),
+    (Kind::Archive, Role::Archive),
+    (Kind::Spam, Role::Junk),
+    (Kind::Trash, Role::Trash),
+    (Kind::Other, Role::Other),
+];
+
+fn kind_of(role: Role) -> Kind {
+    KINDS
+        .iter()
+        .find(|(_, r)| *r == role)
+        .expect("all listed")
+        .0
+}
+
+/// What the list shows: one folder, or one kind of folder across every account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Place {
+    All { kind: Kind },
+    Folder { id: i64 },
+}
+
+impl From<Place> for View {
+    fn from(place: Place) -> Self {
+        match place {
+            Place::All { kind } => View::All(
+                KINDS
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .expect("all listed")
+                    .1,
+            ),
+            Place::Folder { id } => View::Folder(id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct Row {
+pub struct Folder {
+    pub id: i64,
+    pub account: String,
+    pub title: String,
+    /// How far to indent it.
+    pub depth: u32,
+    pub kind: Kind,
+    pub unread: u32,
+}
+
+/// A conversation in the list.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Conversation {
     pub account: String,
     pub thread: String,
     pub from: String,
+    pub recipients: String,
     pub subject: String,
     pub preview: String,
     pub date: i64,
     pub unread: bool,
+    pub has_attachments: bool,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Listing {
+    pub conversations: Vec<Conversation>,
+    /// There is more here or on the server. Ask for a longer list, and call `load_older`.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Message {
+    pub id: i64,
+    pub date: i64,
+    pub from: String,
+    pub address: String,
+    pub recipients: String,
+    pub preview: String,
+    pub unread: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Piece {
+    pub text: String,
+    pub quoted: bool,
+    pub link: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Attachment {
+    pub index: u32,
+    pub name: String,
+    /// Its type, as claimed by the sender.
+    pub kind: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Body {
+    /// Empty if there is a page.
+    pub text: Vec<Piece>,
+    /// Formatted mail, ready for a web view. Its own policy forbids everything but images.
+    pub page: Option<String>,
+    /// The page has remote images.
+    pub remote: bool,
+    /// And may load them, because of who sent it.
+    pub allowed: bool,
+    /// Who could be allowed from now on: the address, and everyone at its domain if that means
+    /// something. Pass one to `trust_images`.
+    pub trust: Vec<String>,
+    pub attachments: Vec<Attachment>,
 }
 
 /// Looks up the mail servers for an address. They're only suggestions, to be shown to the user
@@ -187,6 +305,7 @@ pub struct Satchel {
     /// The interface's own connection, so it never waits for a sync.
     store: Mutex<Store>,
     accounts: Mutex<Vec<Account>>,
+    preferences: Mutex<Preferences>,
     /// Accounts the user has to sign in to again.
     waiting: Arc<Mutex<Vec<String>>>,
 }
@@ -204,7 +323,8 @@ impl Satchel {
         let folder = std::path::PathBuf::from(folder);
         let paths = Paths::new(folder.join("config"), folder.join("data"))?;
         let (engine, mut events) = Engine::new(paths.clone())?;
-        let mut engine = engine.with_days(paths.load_preferences().days);
+        let preferences = paths.load_preferences();
+        let mut engine = engine.with_days(preferences.days);
         let accounts = paths.load_accounts()?;
         let waiting = Arc::new(Mutex::new(Vec::new()));
         let noted = waiting.clone();
@@ -228,6 +348,7 @@ impl Satchel {
             paths,
             engine: Mutex::new(engine),
             accounts: Mutex::new(accounts),
+            preferences: Mutex::new(preferences),
             waiting,
         }))
     }
@@ -284,7 +405,7 @@ impl Satchel {
         let (check, secret) = (account.clone(), Secret::new(password));
         let saved = lock(&self.engine).spawn(async move {
             engine::check_password(&check, &secret).await?;
-            keyring::save(&check.id(), Kind::Password, &secret).await
+            keyring::save(&check.id(), SecretKind::Password, &secret).await
         });
         wait(saved)?;
         self.add(account)
@@ -314,23 +435,200 @@ impl Satchel {
         lock(&self.engine).refresh();
     }
 
-    /// The newest conversations in every inbox.
-    pub fn inbox(&self, most: u32) -> Result<Vec<Row>> {
-        let threads = lock(&self.store).threads(View::All(Role::Inbox))?;
-        let row = |t: satchel_core::store::Thread| Row {
+    /// Which kinds of folder to also show as one list for every account.
+    pub fn combined(&self) -> Vec<Kind> {
+        let accounts = lock(&self.accounts).len();
+        let preferences = lock(&self.preferences);
+        preferences
+            .combined(accounts)
+            .iter()
+            .map(|r| kind_of(*r))
+            .collect()
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
+        let store = lock(&self.store);
+        let mut all = Vec::new();
+        for account in accounts {
+            all.extend(store.folders(&account)?.into_iter().map(|f| Folder {
+                id: f.id,
+                account: f.account,
+                title: f.title,
+                depth: f.depth,
+                kind: kind_of(f.role),
+                unread: f.unread,
+            }));
+        }
+        Ok(all)
+    }
+
+    /// Keeps a place fresh from now on, starting with a check.
+    pub fn open(&self, place: Place) -> Result<()> {
+        for (account, folder) in self.within(place, false)? {
+            lock(&self.engine).open_folder(&account, folder);
+        }
+        Ok(())
+    }
+
+    /// The newest conversations in a place.
+    pub fn list(&self, place: Place, most: u32) -> Result<Listing> {
+        let threads = lock(&self.store).threads(place.into())?;
+        let more = threads.len() > most as usize || !self.within(place, true)?.is_empty();
+        let conversation = |t: satchel_core::store::Thread| Conversation {
             account: t.account,
             thread: t.thread,
             from: t.from_name,
+            recipients: t.recipients,
             subject: t.subject,
             preview: t.preview,
             date: t.date,
             unread: t.unread,
+            has_attachments: t.has_attachments,
+            count: t.count,
         };
-        Ok(threads.into_iter().take(most as usize).map(row).collect())
+        Ok(Listing {
+            conversations: threads
+                .into_iter()
+                .take(most as usize)
+                .map(conversation)
+                .collect(),
+            more,
+        })
+    }
+
+    /// Asks the servers for older mail.
+    pub fn load_older(&self, place: Place) -> Result<()> {
+        for (account, folder) in self.within(place, true)? {
+            lock(&self.engine).load_older(&account, folder);
+        }
+        Ok(())
+    }
+
+    /// A conversation's messages, oldest first.
+    pub fn messages(&self, account: String, thread: String, place: Place) -> Result<Vec<Message>> {
+        let list = lock(&self.store).thread(&account, &thread, place.into())?;
+        let message = |m: satchel_core::store::StoredMessage| Message {
+            id: m.id,
+            date: m.date,
+            from: m.from_name,
+            address: m.from_address,
+            recipients: m.recipients,
+            preview: m.preview,
+            unread: !m.seen,
+        };
+        Ok(list.into_iter().map(message).collect())
+    }
+
+    /// What a message says. Remote images are only let through for trusted senders, or if
+    /// `images` is set because the user asked.
+    pub fn body(&self, message: i64, address: String, images: bool) -> Result<Body> {
+        let (raw, spam) = {
+            let store = lock(&self.store);
+            (
+                store.raw(message)?.unwrap_or_default(),
+                store.is_spam(message)?,
+            )
+        };
+        let body = message::body(&raw);
+        let remote = body.html.as_deref().is_some_and(message::has_remote_images);
+        // Trust in a sender means nothing if this isn't really from them.
+        let trusted =
+            lock(&self.preferences).loads_images(&address) && !message::looks_forged(&raw) && !spam;
+        let allowed = remote && (images || trusted);
+        let mut trust = vec![address.clone()];
+        if let Some((_, domain)) = address.rsplit_once('@')
+            && !is_public_domain(domain)
+        {
+            trust.push(format!("@{domain}"));
+        }
+        Ok(Body {
+            text: if body.html.is_some() {
+                Vec::new()
+            } else {
+                message::pieces(body.text.trim())
+                    .into_iter()
+                    .map(|p| Piece {
+                        text: p.text,
+                        quoted: p.quoted,
+                        link: p.link,
+                    })
+                    .collect()
+            },
+            page: body.html.map(|html| message::html_page(&html, allowed)),
+            remote,
+            allowed,
+            trust,
+            attachments: body
+                .attachments
+                .into_iter()
+                .map(|a| Attachment {
+                    index: a.index as u32,
+                    name: a.name,
+                    kind: a.kind,
+                    size: a.size as u64,
+                })
+                .collect(),
+        })
+    }
+
+    /// Always load remote images from an address, or from `@domain`.
+    pub fn trust_images(&self, sender: String) -> Result<()> {
+        let mut preferences = lock(&self.preferences);
+        preferences.trust(&sender);
+        Ok(self.paths.save_preferences(&preferences)?)
+    }
+
+    /// Writes an attachment to a file.
+    pub fn save_attachment(&self, message: i64, index: u32, path: String) -> Result<()> {
+        let raw = lock(&self.store).raw(message)?.unwrap_or_default();
+        let data = message::attachment(&raw, index as usize)
+            .ok_or_else(|| Problem::Failed("the message is no longer here".into()))?;
+        std::fs::write(path, data).map_err(|e| Problem::Failed(e.to_string()))
+    }
+
+    /// Marks a conversation read, or its newest message unread, here and then on the server.
+    pub fn set_unread(
+        &self,
+        account: String,
+        thread: String,
+        place: Place,
+        unread: bool,
+    ) -> Result<()> {
+        if lock(&self.store).set_seen(&account, &thread, place.into(), !unread)? {
+            self.check();
+        }
+        Ok(())
+    }
+
+    /// Whether a notification about it still makes sense.
+    pub fn is_unread(&self, account: String, thread: String) -> Result<bool> {
+        let inbox = View::All(Role::Inbox);
+        let list = lock(&self.store).thread(&account, &thread, inbox)?;
+        Ok(list.iter().any(|m| !m.seen))
     }
 }
 
 impl Satchel {
+    /// The folders a place covers, as `(account, id)`: all, or those with older mail to fetch.
+    fn within(&self, place: Place, with_more: bool) -> Result<Vec<(String, i64)>> {
+        let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
+        let (store, view) = (lock(&self.store), View::from(place));
+        let mut found = Vec::new();
+        for account in accounts {
+            let folders = store.folders(&account)?;
+            let wanted =
+                |f: &&satchel_core::store::Folder| view.includes(f) && (f.more || !with_more);
+            found.extend(
+                folders
+                    .iter()
+                    .filter(wanted)
+                    .map(|f| (f.account.clone(), f.id)),
+            );
+        }
+        Ok(found)
+    }
+
     fn add(&self, account: Account) -> Result<()> {
         let mut accounts = lock(&self.accounts);
         match accounts.iter_mut().find(|a| a.id() == account.id()) {

@@ -1,12 +1,10 @@
 package io.github.michaelmassoni.satchel
 
-import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.app.Notification
 import android.os.PowerManager
 import java.io.File
@@ -49,6 +47,7 @@ class SatchelApp : Application(), Listener {
         )
         Native.start(this)
         journal.note("App started")
+        clearOpened(this)
         background.execute {
             try {
                 val satchel = Satchel(filesDir.path, Vault(this), this)
@@ -66,7 +65,33 @@ class SatchelApp : Application(), Listener {
         background.execute { mail.value?.check() }
     }
 
-    override fun changed(account: String) = changes.update { it + 1 }
+    override fun changed(account: String) {
+        changes.update { it + 1 }
+        tidyNotifications()
+    }
+
+    /** Mail read on another device needs no notification here. */
+    private fun tidyNotifications() {
+        val satchel = mail.value ?: return
+        val manager = getSystemService(NotificationManager::class.java)
+        for (shown in manager.activeNotifications.filter { it.id == 1 && it.tag != null }) {
+            val (account, thread) = shown.tag.split(' ', limit = 2).takeIf { it.size == 2 } ?: continue
+            background.execute {
+                val unread = runCatching { satchel.isUnread(account, thread) }.getOrDefault(true)
+                if (!unread) dismiss(account, thread)
+            }
+        }
+    }
+
+    fun dismiss(account: String, thread: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val gone = tag(account, thread)
+        manager.cancel(gone, 1)
+        val left = manager.activeNotifications.any { it.id == 1 && it.tag != null && it.tag != gone }
+        if (!left) manager.cancel(SUMMARY)
+    }
+
+    private fun tag(account: String, thread: String) = "$account $thread"
 
     override fun status(account: String, status: Status) {
         val before = statuses.value[account]
@@ -85,33 +110,62 @@ class SatchelApp : Application(), Listener {
             val late = System.currentTimeMillis() / 1000 - m.date
             journal.note("${m.account}: new mail, ${late}s after it was sent")
         }
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
         val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
         for (m in mail) {
             val notification = Notification.Builder(this, NEW_MAIL)
                 .setSmallIcon(R.drawable.ic_mail)
                 .setContentTitle(m.from)
                 .setContentText(m.subject)
-                .setContentIntent(open())
+                .setContentIntent(open(m))
+                .setCategory(Notification.CATEGORY_EMAIL)
+                .setGroup(GROUP)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 .setAutoCancel(true)
                 .build()
             // Another reply in the same conversation replaces the last one.
-            manager.notify("${m.account} ${m.thread}", 1, notification)
+            manager.notify(tag(m.account, m.thread), 1, notification)
         }
+        // What they fold into. Tapping it shows the inbox.
+        val inbox = Intent(this, MainActivity::class.java).setAction(INBOX)
+        val group = Notification.Builder(this, NEW_MAIL)
+            .setSmallIcon(R.drawable.ic_mail)
+            .setContentIntent(PendingIntent.getActivity(this, 0, inbox, PendingIntent.FLAG_IMMUTABLE))
+            .setCategory(Notification.CATEGORY_EMAIL)
+            .setGroup(GROUP)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(SUMMARY, group)
     }
 
     override fun problem(message: String) = journal.note(message)
 
-    fun open(): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-    )
+    /** Opens the app, at a message if there is one. */
+    fun open(m: Arrival? = null): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java)
+        if (m != null) {
+            // Android tells these apart by their action, not by what's in them.
+            intent.setAction(tag(m.account, m.thread))
+                .putExtra(ACCOUNT, m.account)
+                .putExtra(THREAD, m.thread)
+                .putExtra(SUBJECT, m.subject)
+        }
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return PendingIntent.getActivity(this, 0, intent, flags)
+    }
 
     private fun Status?.isTrouble() = this is Status.Offline || this is Status.SignInNeeded
 
     companion object {
         const val NEW_MAIL = "new-mail"
         const val CONNECTED = "connected"
+        const val INBOX = "inbox"
+        const val ACCOUNT = "account"
+        const val THREAD = "thread"
+        const val SUBJECT = "subject"
+        private const val GROUP = "mail"
+        private const val SUMMARY = 2
     }
 }

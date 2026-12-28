@@ -218,10 +218,35 @@ fn embed_images(m: &Message<'_>, mut html: String) -> String {
     html
 }
 
+/// Turns every tag that could act outside the content policy into a comment. A `link` can open a
+/// connection without loading anything, a `meta` can navigate or turn on early name lookups, and a
+/// frame can hide either of them in an attribute. Mail loses nothing: the policy already forbids
+/// what else they do. HTML has no other way to write the start of a tag, so text is enough here.
+fn without_hints(html: &str) -> String {
+    const TAGS: [&str; 7] = ["link", "meta", "base", "iframe", "frame", "object", "embed"];
+    let mut safe = String::with_capacity(html.len() + 64);
+    let mut pieces = html.split('<');
+    safe.push_str(pieces.next().unwrap_or_default());
+    for piece in pieces {
+        safe.push('<');
+        let starts = |tag: &str| {
+            piece
+                .get(..tag.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(tag))
+        };
+        if TAGS.iter().any(|tag| starts(tag)) {
+            safe.push('!');
+        }
+        safe.push_str(piece);
+    }
+    safe
+}
+
 /// Wraps a sender's HTML with a policy that forbids everything except inline styles and embedded
 /// images, plus remote images if the user asked for them. The policy comes first, so nothing in
 /// the message can load before it applies.
 pub fn html_page(html: &str, remote_images: bool) -> String {
+    let html = without_hints(html);
     let images = if remote_images {
         "data: https: http:"
     } else {
@@ -230,7 +255,7 @@ pub fn html_page(html: &str, remote_images: bool) -> String {
     format!(
         "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
          style-src 'unsafe-inline'; img-src {images}; form-action 'none'; base-uri 'none'\">\
-         <meta charset=\"utf-8\"><style>:root{{color-scheme:light}}\
+         <meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><style>:root{{color-scheme:light}}\
          body{{font-family:sans-serif;margin:16px;overflow-wrap:break-word}}\
          img{{max-width:100%}}</style>{html}"
     )
@@ -280,6 +305,56 @@ pub fn date(raw: &[u8]) -> Option<i64> {
 /// one it added; any others came with the message.
 pub fn looks_forged(raw: &[u8]) -> bool {
     header(raw, "Authentication-Results").is_some_and(|r| r.to_lowercase().contains("dmarc=fail"))
+}
+
+/// A stretch of plain text that looks or acts differently from what's around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub quoted: bool,
+    pub link: bool,
+}
+
+/// Splits plain text into quotes, links and the rest.
+pub fn pieces(text: &str) -> Vec<Piece> {
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut add = |text: &str, quoted: bool, link: bool| match pieces.last_mut() {
+        _ if text.is_empty() => {}
+        Some(last) if !link && !last.link && last.quoted == quoted => last.text.push_str(text),
+        _ => pieces.push(Piece {
+            text: text.to_owned(),
+            quoted,
+            link,
+        }),
+    };
+    for line in text.split_inclusive('\n') {
+        let quoted = line.starts_with('>');
+        let mut rest = line;
+        while let Some((start, end)) = find_link(rest) {
+            add(&rest[..start], quoted, false);
+            add(&rest[start..end], quoted, true);
+            rest = &rest[end..];
+        }
+        add(rest, quoted, false);
+    }
+    pieces
+}
+
+/// The byte range of the first web address in `text`.
+pub fn find_link(text: &str) -> Option<(usize, usize)> {
+    let start = ["https://", "http://"]
+        .iter()
+        .filter_map(|s| text.find(s))
+        .min()?;
+    let stop = |c: char| c.is_whitespace() || "<>\"".contains(c);
+    let link = &text[start..];
+    let link = &link[..link.find(stop).unwrap_or(link.len())];
+    // Punctuation at the end belongs to the sentence, unless it closes a bracket in the link.
+    let mut link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
+    if link.ends_with(')') && !link.contains('(') {
+        link = link.trim_end_matches(')');
+    }
+    Some((start, start + link.len()))
 }
 
 fn names(list: AddressList<'_>) -> String {
@@ -335,6 +410,59 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_end_where_people_expect() {
+        let link = |t: &'static str| find_link(t).map(|(a, b)| &t[a..b]);
+        assert_eq!(
+            link("See https://a.example/x."),
+            Some("https://a.example/x")
+        );
+        assert_eq!(link("(http://a.example)"), Some("http://a.example"));
+        assert_eq!(
+            link("<https://a.example/B_(c)>"),
+            Some("https://a.example/B_(c)")
+        );
+        assert_eq!(link("no links"), None);
+    }
+
+    #[test]
+    fn tags_that_act_outside_the_policy_become_comments() {
+        let html = "<p>a<LINK rel=preconnect href=x><Meta http-equiv=refresh>é<b>b</b></p><";
+        assert_eq!(
+            without_hints(html),
+            "<p>a<!LINK rel=preconnect href=x><!Meta http-equiv=refresh>é<b>b</b></p><"
+        );
+        let nested = "<iframe srcdoc=\"<link rel=preconnect>\">";
+        assert_eq!(
+            without_hints(nested),
+            "<!iframe srcdoc=\"<!link rel=preconnect>\">"
+        );
+    }
+
+    #[test]
+    fn plain_text_is_split_into_quotes_and_links() {
+        let text = "Hi\nsee https://a.example.\n> old\n> older http://b.example\nbye";
+        let pieces = pieces(text);
+        let joined: String = pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(joined, text, "nothing is lost");
+        let short: Vec<_> = pieces
+            .iter()
+            .map(|p| (p.text.as_str(), p.quoted, p.link))
+            .collect();
+        assert_eq!(
+            short,
+            [
+                ("Hi\nsee ", false, false),
+                ("https://a.example", false, true),
+                (".\n", false, false),
+                ("> old\n> older ", true, false),
+                ("http://b.example", true, true),
+                ("\n", true, false),
+                ("bye", false, false),
+            ]
+        );
+    }
 
     const MIXED: &str = "From: Ann Example <ann@example.com>\r\n\
 To: Bob <bob@example.com>, carol@example.com\r\n\

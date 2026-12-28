@@ -122,4 +122,9 @@
 - **Gmail** uses Google Play services, because Google no longer allows the desktop's browser method on
   Android. It keeps the sign-in; Satchel only ever holds short-lived tokens.
 - **Passwords** are encrypted with a key in Android's Keystore, and left out of backups.
-- **The journal** in the test app records times and delays, never what a message says.
+- **HTML mail** is blocked twice, as on the desktop: by the page's own policy, and by a web view with
+  no network until images are loaded. Android's web view still opened connections for
+  `<link rel="preconnect">`, which neither covers, so the core turns such tags into comments. JavaScript is always off, and only a tap can open a link.
+- **Attachments** open in another app through a temporary copy, cleared at the next start. Android app
+  packages can only be saved.
+- **The journal** records times and delays, never what a message says.

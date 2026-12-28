@@ -1,0 +1,379 @@
+package io.github.michaelmassoni.satchel
+
+import android.text.format.DateFormat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import uniffi.satchel_ffi.Conversation
+import uniffi.satchel_ffi.Kind
+import uniffi.satchel_ffi.Place
+import uniffi.satchel_ffi.Status
+
+/** The same colours as on the desktop, one for each account. */
+private val MARKERS = listOf(
+    Color(0xFF2EC27E), Color(0xFFFF7800), Color(0xFF9141AC), Color(0xFFE01B24),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MailList(model: Model) {
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        drawerContent = { Folders(model, drawer) },
+    ) {
+        val bar = TopAppBarDefaults.pinnedScrollBehavior()
+        Scaffold(
+            Modifier.nestedScroll(bar.nestedScrollConnection),
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(model.title(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { scope.launch { drawer.open() } }) {
+                            Icon(painterResource(R.drawable.lu_menu), "Folders")
+                        }
+                    },
+                    scrollBehavior = bar,
+                )
+            },
+        ) { inside ->
+            Column(Modifier.padding(top = inside.calculateTopPadding()).fillMaxSize()) {
+                Trouble(model)
+                Permissions(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                PullToRefreshBox(model.refreshing, model::refresh, Modifier.weight(1f)) {
+                    Conversations(model, inside.calculateBottomPadding())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
+    val listing = model.listing
+    // Each place keeps its own position.
+    val state = rememberSaveable(model.place.toString(), saver = LazyListState.Saver) {
+        LazyListState()
+    }
+    LaunchedEffect(state, listing) {
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .distinctUntilChanged()
+            .collect { last ->
+                if (listing != null && last >= listing.conversations.size - 15) model.more()
+            }
+    }
+    // New mail shows up if you're at the top, and doesn't move the list if you aren't.
+    val first = listing?.conversations?.firstOrNull()?.let { it.account + it.thread }
+    val before = remember(state) { arrayOf(first) }
+    SideEffect {
+        // Before the new rows are laid out, so this is still where the user was.
+        if (first != before[0] && state.firstVisibleItemIndex == 0) state.requestScrollToItem(0)
+        before[0] = first
+    }
+    val accounts = model.accounts.orEmpty().map { it.address.lowercase() }
+    val folder = (model.place as? Place.Folder)?.let { p -> model.folders.find { it.id == p.id } }
+    val kind = (model.place as? Place.All)?.kind ?: folder?.kind
+    val outgoing = kind == Kind.SENT || kind == Kind.DRAFTS
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottom),
+    ) {
+        if (listing == null) return@LazyColumn
+        items(listing.conversations, key = { "${it.account} ${it.thread}" }) { c ->
+            val marker = accounts.indexOf(c.account)
+                .takeIf { it >= 0 && model.place is Place.All }
+                ?.let { MARKERS[it % MARKERS.size] }
+            ConversationRow(c, outgoing, marker, Modifier.animateItem()) {
+                model.open(c.account, c.thread, c.subject)
+            }
+        }
+        item(key = "end") {
+            Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
+                if (listing.more) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                } else if (listing.conversations.isEmpty()) {
+                    Text("No messages", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationRow(
+    c: Conversation,
+    outgoing: Boolean,
+    marker: Color?,
+    modifier: Modifier,
+    open: () -> Unit,
+) {
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val weight = if (c.unread) FontWeight.Bold else FontWeight.Normal
+    val small = MaterialTheme.typography.bodySmall
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clickable(onClick = open)
+            .semantics { if (c.unread) stateDescription = "Unread" }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (c.unread) Dot(MaterialTheme.colorScheme.primary)
+            Text(
+                if (outgoing) "To ${c.recipients}" else c.from,
+                Modifier.weight(1f),
+                fontWeight = weight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (c.hasAttachments) {
+                val clip = painterResource(R.drawable.lu_attachment)
+                Icon(clip, "Has attachments", Modifier.size(14.dp), dim)
+            }
+            if (c.count > 1u) {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = dim,
+                ) { Text("${c.count}") }
+            }
+            Text(shortDate(c.date), color = dim, style = small)
+        }
+        Text(
+            c.subject.ifEmpty { "(no subject)" },
+            fontWeight = weight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                c.preview,
+                Modifier.weight(1f),
+                color = dim,
+                style = small,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            marker?.let { Dot(it) }
+        }
+    }
+}
+
+@Composable
+fun Dot(color: Color) = Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+
+/** The time today, the day this year, and the full date before that. */
+@Composable
+fun shortDate(seconds: Long): String {
+    val context = LocalContext.current
+    return remember(seconds, LocalDate.now()) {
+        val then = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+        val today = LocalDate.now()
+        val locale = context.resources.configuration.locales[0]
+        val skeleton = when {
+            then.toLocalDate() == today -> if (DateFormat.is24HourFormat(context)) "Hm" else "hma"
+            then.year == today.year -> "dMMM"
+            else -> "dMMMy"
+        }
+        val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
+        then.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
+}
+
+/** Says when mail can't be fetched, and what to do about it. */
+@Composable
+private fun Trouble(model: Model) {
+    val statuses by model.app.statuses.collectAsState()
+    val known = model.accounts.orEmpty().map { it.address.lowercase() }
+    val broken = statuses.entries.find { it.key in known && it.value is Status.SignInNeeded }
+    val offline = known.isNotEmpty() && known.all { statuses[it] is Status.Offline }
+    if (broken == null && !offline) return
+    Surface(
+        Modifier.fillMaxWidth().clickable(enabled = broken != null) {
+            model.screen = Screen.SETTINGS
+        },
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Text(
+            broken?.let { "${it.key} needs signing in again. Tap for settings." }
+                ?: "Offline. New mail will arrive when you're connected.",
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun Folders(model: Model, drawer: DrawerState) {
+    val scope = rememberCoroutineScope()
+    fun go(place: Place) {
+        model.show(place)
+        scope.launch { drawer.close() }
+    }
+    ModalDrawerSheet(drawer) {
+        LazyColumn(Modifier.weight(1f)) {
+            item {
+                Text(
+                    "Satchel",
+                    Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            items(model.combined) { kind ->
+                val unread = model.folders.filter { it.kind == kind }.sumOf { it.unread }
+                Destination(allOf(kind), kind, 0, unread, model.place == Place.All(kind)) {
+                    go(Place.All(kind))
+                }
+            }
+            model.accounts.orEmpty().forEachIndexed { n, account ->
+                val id = account.address.lowercase()
+                item(key = id) {
+                    var shut by rememberSaveable { mutableStateOf(false) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { shut = !shut }
+                            .semantics { stateDescription = if (shut) "Collapsed" else "Expanded" }
+                            .padding(start = 28.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
+                        Arrangement.spacedBy(10.dp),
+                        Alignment.CenterVertically,
+                    ) {
+                        Dot(MARKERS[n % MARKERS.size])
+                        Text(
+                            account.address,
+                            Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Icon(
+                            painterResource(R.drawable.lu_down),
+                            null,
+                            Modifier.size(18.dp).rotate(if (shut) -90f else 0f),
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!shut) {
+                        Column {
+                            for (f in model.folders.filter { it.account == id }) {
+                                val chosen = model.place == Place.Folder(f.id)
+                                Destination(f.title, f.kind, f.depth.toInt(), f.unread, chosen) {
+                                    go(Place.Folder(f.id))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider()
+        NavigationDrawerItem(
+            label = { Text("Settings") },
+            selected = false,
+            onClick = {
+                model.screen = Screen.SETTINGS
+                scope.launch { drawer.close() }
+            },
+            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+            icon = { Icon(painterResource(R.drawable.lu_settings), null, Modifier.size(20.dp)) },
+        )
+    }
+}
+
+@Composable
+private fun Destination(
+    title: String,
+    kind: Kind,
+    depth: Int,
+    unread: UInt,
+    chosen: Boolean,
+    go: () -> Unit,
+) = NavigationDrawerItem(
+    label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    selected = chosen,
+    onClick = go,
+    modifier = Modifier
+        .padding(NavigationDrawerItemDefaults.ItemPadding)
+        // Past a few levels, indenting further would leave no room for the name.
+        .padding(start = 16.dp * depth.coerceAtMost(4)),
+    icon = { Icon(painterResource(iconOf(kind)), null, Modifier.size(20.dp)) },
+    // Unread mail in Sent or Trash isn't waiting for anyone.
+    badge = {
+        if (unread > 0u && (kind == Kind.INBOX || kind == Kind.OTHER || kind == Kind.SPAM)) {
+            Text("$unread")
+        }
+    },
+)
