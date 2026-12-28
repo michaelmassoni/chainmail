@@ -10,7 +10,7 @@ use std::time::Duration;
 use satchel_core::accounts::{Account, Login, Paths, Security};
 use satchel_core::engine::{Engine, Event};
 use satchel_core::imap::{Imap, Place};
-use satchel_core::store::{Role, Store, Target, View};
+use satchel_core::store::{Filter, Role, Store, Target, View};
 use satchel_core::sync::{self, Options};
 use satchel_core::{Error, Secret, actions};
 use tokio::net::TcpStream;
@@ -267,14 +267,40 @@ async fn old_mail_waits_until_asked_for() {
     assert!(inbox.more);
 
     // Searching the server brings in just what matches, and doesn't count as looked at.
-    let found = sync::search(&mut imap, &store, ANN, false, "body \"2", || ())
-        .await
-        .unwrap();
+    let found = sync::search(
+        &mut imap,
+        &store,
+        ANN,
+        false,
+        "body \"2",
+        &Filter::default(),
+        || (),
+    )
+    .await
+    .unwrap();
     assert_eq!(found, 1);
     assert_eq!(subjects(&store), ["Message 2", "Message 4", "Message 5"]);
-    let again = sync::search(&mut imap, &store, ANN, false, "body 2", || ()).await;
+    let again = sync::search(
+        &mut imap,
+        &store,
+        ANN,
+        false,
+        "body 2",
+        &Filter::default(),
+        || (),
+    )
+    .await;
     assert_eq!(again.unwrap(), 0);
-    let other = sync::search(&mut imap, &store, ANN, false, "caf\u{e9}", || ()).await;
+    let other = sync::search(
+        &mut imap,
+        &store,
+        ANN,
+        false,
+        "caf\u{e9}",
+        &Filter::default(),
+        || (),
+    )
+    .await;
     assert_eq!(other.unwrap(), 0);
     run(&mut imap, &store, 2).await;
     assert_eq!(subjects(&store).len(), 3, "syncing leaves it alone");
@@ -802,4 +828,41 @@ fn messages_are_sent_once_and_copied_to_sent() {
     assert_eq!(state(id), Some(OutgoingState::Unsure));
     assert_eq!(taken.lock().unwrap().len(), 2, "never sent again unasked");
     assert_eq!(runtime.block_on(on_server(&server, "Sent", "ALL")), 1);
+}
+
+#[tokio::test]
+async fn emptying_spam_reaches_what_isnt_downloaded() {
+    let server = Server::start("empty");
+    let mut imap = server.connect().await;
+    let store = Mutex::new(Store::in_memory().unwrap());
+    imap.command("CREATE Junk").await.unwrap();
+    for n in 1..=5 {
+        imap.append("Junk", &mail(n, None)).await.unwrap();
+    }
+    run(&mut imap, &store, 2).await;
+    let junk = {
+        let s = store.lock().unwrap();
+        let folders = s.folders(ANN).unwrap();
+        let junk = folders.into_iter().find(|f| f.name == "Junk").unwrap();
+        assert!(junk.more);
+        // Undone, nothing happens.
+        assert_eq!(s.empty(View::Folder(junk.id)).unwrap(), 2);
+        s.undo().unwrap();
+        assert_eq!(s.threads(View::Folder(junk.id)).unwrap().len(), 2);
+        s.empty(View::Folder(junk.id)).unwrap();
+        s.release().unwrap();
+        junk.id
+    };
+    // This one comes in too late for you to have seen it.
+    server
+        .connect()
+        .await
+        .append("Junk", &mail(6, None))
+        .await
+        .unwrap();
+    let fail = |why| panic!("{why}");
+    actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+    actions::empty(&mut imap, &store, ANN, junk).await.unwrap();
+    assert_eq!(on_server(&server, "Junk", "ALL").await, 1);
+    assert_eq!(on_server(&server, "Trash", "ALL").await, 5);
 }

@@ -154,7 +154,8 @@ impl App {
 
     /// Marks the ticked conversations read, or whatever is chosen unread.
     pub fn mark_chosen(self: &Rc<Self>, seen: bool) {
-        for (account, thread) in self.chosen() {
+        let (before, chosen) = (self.list.keys(), self.chosen());
+        for (account, thread) in chosen.clone() {
             let view = self.view_for(&account, &thread);
             if seen {
                 self.dismiss_notification(&account, &thread);
@@ -171,6 +172,9 @@ impl App {
             self.close_message();
         }
         self.refresh();
+        if let Some(at) = before.iter().position(|k| chosen.contains(k)) {
+            self.list.focus(at as u32);
+        }
         self.engine.borrow().refresh();
     }
 }

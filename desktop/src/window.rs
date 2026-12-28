@@ -40,6 +40,9 @@ pub struct App {
     pub leaving: Cell<bool>,
     pub search: Search,
     pub select: Select,
+    pub empty_spam: gtk::Button,
+    /// Spam folders with older mail on the server, to empty when that can't be undone any more.
+    pub emptying: RefCell<Vec<(String, i64)>>,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
     pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
@@ -251,6 +254,17 @@ fn build(
     list_view.add_top_bar(&banner);
     list_view.add_bottom_bar(&search.server);
     list_view.add_bottom_bar(&select.bar);
+    let empty_spam = gtk::Button::builder()
+        .label("Empty Spam")
+        .tooltip_text("Move everything here to Trash")
+        .visible(false)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(8)
+        .margin_bottom(8)
+        .action_name("win.empty-spam")
+        .build();
+    list_view.add_bottom_bar(&empty_spam);
     let list_page = adw::NavigationPage::new(&list_view, "All Inboxes");
 
     let reader = Reader::new(store.clone(), preferences.clone());
@@ -307,6 +321,8 @@ fn build(
         leaving: Cell::default(),
         search,
         select,
+        empty_spam,
+        emptying: RefCell::default(),
         store,
         view: Cell::new(View::All(Role::Inbox)),
         status: RefCell::default(),
@@ -359,6 +375,8 @@ impl App {
         action("quit", App::quit);
         action("quit-now", App::quit_now);
         action("select", App::toggle_selecting);
+        action("empty-spam", App::empty_spam);
+        action("search-everywhere", |this| this.search_within(None));
         action("select-all", App::select_all);
         action("mark-read", |this| this.mark_chosen(true));
         action("preferences", |this| preferences::open(this, false));
@@ -529,7 +547,7 @@ impl App {
         }
         self.search
             .server
-            .set_visible(search.is_some() && !self.demo);
+            .set_visible(search.as_ref().is_some_and(|t| !t.is_empty()) && !self.demo);
         let outgoing = search.is_none()
             && (matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent);
         let mark = (current.is_none() || search.is_some()) && accounts.len() > 1;
@@ -561,6 +579,12 @@ impl App {
 
         self.updating.set(true);
         let empty = items.is_empty();
+        self.empty_spam.set_visible(
+            role == Some(Role::Junk)
+                && !empty
+                && search.is_none()
+                && !self.select.toggle.is_active(),
+        );
         self.list.set(items);
         if let Some((account, thread)) = &*self.open.borrow() {
             self.list.select(account, thread);
@@ -600,8 +624,20 @@ impl App {
             } else {
                 "No Messages"
             });
-            self.empty.set_child(gtk::Widget::NONE);
-        } else if self.empty.child().is_none() {
+            let narrowed = searching && self.search.within.borrow().is_some();
+            self.empty.set_child(
+                narrowed
+                    .then(|| {
+                        gtk::Button::builder()
+                            .label("Search Everywhere")
+                            .action_name("win.search-everywhere")
+                            .halign(gtk::Align::Center)
+                            .css_classes(["pill"])
+                            .build()
+                    })
+                    .as_ref(),
+            );
+        } else {
             self.empty.set_title("Welcome to Satchel");
             self.empty.set_child(Some(
                 &gtk::Button::builder()
@@ -838,7 +874,23 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             subject: "Seeds <i>& bulbs</i>".into(),
             preview: String::new(),
         }]),
-        Ok("search") => app.search_for("seed"),
+        Ok("search") => {
+            app.search_for("seed");
+            app.search_within(None);
+        }
+        Ok(show @ ("search-folder" | "spam")) => {
+            let role = if show == "spam" {
+                Role::Junk
+            } else {
+                Role::Trash
+            };
+            let mut folders = app.folders().into_iter().flat_map(|(_, f)| f);
+            let folder = folders.rfind(|f| f.role == role);
+            app.show_view(View::Folder(folder.map_or(0, |f| f.id)));
+            if role == Role::Trash {
+                app.search_for("nothing");
+            }
+        }
         Ok("select") => {
             app.toggle_selecting();
             for n in [0, 2, 3] {

@@ -23,9 +23,12 @@ pub struct Draft {
     pub body: String,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
-    /// Set when the original goes along below the text, with its formatting. This is what
-    /// introduces it: who it was from, when, and so on.
-    pub forwarded: Option<String>,
+    /// Set when the message being answered or forwarded goes along below the text, with its
+    /// formatting. This is what introduces it: who it was from, when, and so on.
+    #[serde(alias = "forwarded")]
+    pub intro: Option<String>,
+    /// It's a reply, so the original is shown as a quote.
+    pub answers: bool,
 }
 
 impl Draft {
@@ -33,7 +36,7 @@ impl Draft {
     pub fn is_blank(&self, signature: &str) -> bool {
         let typed = [&self.to, &self.cc, &self.bcc, &self.subject];
         typed.iter().all(|t| t.trim().is_empty())
-            && self.forwarded.is_none()
+            && self.intro.is_none()
             && [String::new(), signature_block(signature).trim().to_owned()]
                 .contains(&self.body.trim().to_owned())
     }
@@ -56,7 +59,7 @@ pub struct Built {
 }
 
 /// Builds the message. `message_id` is reused when sending the same thing again, so that mail
-/// servers can recognise a repeat. `original` is the message to include if the draft forwards one.
+/// servers can recognise a repeat. `original` is the message that `draft.intro` introduces.
 pub fn build(
     draft: &Draft,
     name: &str,
@@ -117,11 +120,16 @@ pub fn build(
     }
     let note = draft.body.trim_end();
     let plain = |text: String| SinglePart::plain(text + "\n");
-    let forwarded = draft.forwarded.as_ref().zip(original);
-    let rich = forwarded.and_then(|(intro, raw)| Some((intro, raw, message::original(raw)?)));
+    let included = draft.intro.as_ref().zip(original);
+    let rich = included.and_then(|(intro, raw)| Some((intro, raw, message::original(raw)?)));
     let message = if let Some((intro, raw, original)) = rich {
-        let text = format!("{note}\n\n{intro}\n\n{}", message::body(raw).text.trim());
-        let html = SinglePart::html(below(note, intro, &original.html));
+        let answering = draft.answers;
+        let text = if answering {
+            format!("{note}\n\n{intro}\n{}", quoted(raw).trim_end())
+        } else {
+            format!("{note}\n\n{intro}\n\n{}", message::body(raw).text.trim())
+        };
+        let html = SinglePart::html(below(note, intro, &original.html, answering));
         let both = MultiPart::alternative().singlepart(plain(text));
         let both = if original.images.is_empty() {
             both.singlepart(html)
@@ -168,15 +176,48 @@ fn content_type(kind: &str) -> ContentType {
         .unwrap_or_else(|| ContentType::parse("application/octet-stream").expect("a valid type"))
 }
 
-/// Puts your text and the introduction at the top of the original's HTML.
-fn below(note: &str, intro: &str, html: &str) -> String {
+/// Puts your text and the introduction at the top of the original's HTML, with a line down its side
+/// if it's being answered.
+fn below(note: &str, intro: &str, html: &str, answering: bool) -> String {
     let block = format!(
         "<div style=\"font-family:sans-serif\">{}<br><br>{}</div><br>",
         escape(note),
         escape(intro)
     );
     let at = body_start(html);
-    format!("{}{block}{}", &html[..at], &html[at..])
+    let (head, page) = html.split_at(at);
+    if !answering {
+        return format!("{head}{block}{page}");
+    }
+    let end = page
+        .to_ascii_lowercase()
+        .rfind("</body")
+        .unwrap_or(page.len());
+    let (page, tail) = page.split_at(end);
+    format!(
+        "{head}{block}<blockquote type=\"cite\" style=\"margin:0;padding-left:1em;\
+         border-left:2px solid #ccc\">{page}</blockquote>{tail}"
+    )
+}
+
+/// The original's text, with each line marked as quoted.
+fn quoted(raw: &[u8]) -> String {
+    let text = message::body(raw).text;
+    let lines = text.trim().lines().map(|l| {
+        let l = l.trim_end();
+        if l.starts_with('>') || l.is_empty() {
+            format!(">{l}\n")
+        } else {
+            format!("> {l}\n")
+        }
+    });
+    lines.collect()
+}
+
+/// What to add to the text of a reply to quote the original there, in place of keeping its
+/// formatting.
+pub fn quote_as_text(intro: &str, raw: &[u8]) -> String {
+    format!("\n\n{intro}\n{}", quoted(raw))
 }
 
 fn escape(text: &str) -> String {
@@ -405,7 +446,8 @@ fn prefixed(prefix: &str, others: &[&str], subject: &str) -> String {
     }
 }
 
-/// Starts a reply. `when` is the original's date, as the user would read it.
+/// Starts a reply. `when` is the original's date, as the user would read it. As with [`forward`],
+/// `intro` is set if the original has formatting to keep.
 pub fn reply(account: &Account, raw: &[u8], everyone: bool, when: &str) -> Draft {
     let meta = message::meta(raw);
     let parsed = MessageParser::default().parse(raw);
@@ -445,40 +487,31 @@ pub fn reply(account: &Account, raw: &[u8], everyone: bool, when: &str) -> Draft
         references.drain(1..references.len() - 19);
     }
     let own = from.first().filter(|_| mine).map(|(_, a)| a.clone());
-    let quoted: String = message::body(raw)
-        .text
-        .trim()
-        .lines()
-        .map(|l| {
-            let l = l.trim_end();
-            if l.starts_with('>') || l.is_empty() {
-                format!(">{l}\n")
-            } else {
-                format!("> {l}\n")
-            }
-        })
-        .collect();
+    let who = person(&meta.from_name, &meta.from_address);
+    let intro = format!("On {when}, {who} wrote:");
+    let signature = &account.settings.signature;
+    let (body, intro) = if message::body(raw).html.is_some() {
+        (with_signature(signature, ""), Some(intro))
+    } else {
+        let quote = format!("{intro}\n{}", quoted(raw));
+        (with_signature(signature, &quote), None)
+    };
     Draft {
         from: own.unwrap_or_else(|| sent_to(account, raw)),
         to: join(&to),
         cc: join(&cc),
         subject: prefixed("Re:", &["re:"], &meta.subject),
-        body: with_signature(
-            &account.settings.signature,
-            &format!(
-                "On {when}, {} wrote:\n{quoted}",
-                person(&meta.from_name, &meta.from_address)
-            ),
-        ),
+        body,
         in_reply_to: meta.message_id,
         references,
         bcc: String::new(),
-        forwarded: None,
+        intro,
+        answers: true,
     }
 }
 
 /// Starts a forward. The original's attachments come from [`attachments_of`]. If it has formatting,
-/// `forwarded` is set and the original itself is to be passed to [`build`]; otherwise its text is
+/// `intro` is set and the original itself is to be passed to [`build`]; otherwise its text is
 /// part of the body.
 pub fn forward(account: &Account, raw: &[u8], when: &str) -> Draft {
     let meta = message::meta(raw);
@@ -493,7 +526,7 @@ pub fn forward(account: &Account, raw: &[u8], when: &str) -> Draft {
     );
     let body = message::body(raw);
     let signature = &account.settings.signature;
-    let (body, forwarded) = if body.html.is_some() {
+    let (body, intro) = if body.html.is_some() {
         (with_signature(signature, ""), Some(intro))
     } else {
         let quoted = format!("{intro}\n\n{}\n", body.text.trim());
@@ -503,7 +536,7 @@ pub fn forward(account: &Account, raw: &[u8], when: &str) -> Draft {
         from: sent_to(account, raw),
         subject: prefixed("Fwd:", &["fwd:", "fw:"], &meta.subject),
         body,
-        forwarded,
+        intro,
         ..Draft::default()
     }
 }
@@ -773,14 +806,50 @@ Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: ba
             assert_eq!(attachments_of(&sent), files, "the picture isn't one");
         }
         // Left out, only your own text goes.
-        draft.forwarded = None;
+        draft.intro = None;
         let sent = send(&draft, vec![]);
         assert!(message::body(&sent).html.is_none());
         assert!(!String::from_utf8(sent).unwrap().contains("Half"));
 
         // Without formatting, the text can be edited like the rest.
         let d = forward(&account(false), MAIL.as_bytes(), "Monday");
-        assert!(d.forwarded.is_none() && d.body.contains("Subject: Boots"));
+        assert!(d.intro.is_none() && d.body.contains("Subject: Boots"));
+    }
+
+    #[test]
+    fn replies_keep_formatting_unless_told_otherwise() {
+        let raw = "From: Shop <shop@example.com>\r\nTo: ann@example.org\r\nSubject: Sale\r\n\
+Content-Type: text/html\r\n\r\n<html><body bgcolor=red><p><b>Half</b> price</p></body></html>";
+        let mut draft = reply(&account(false), raw.as_bytes(), false, "Monday");
+        assert_eq!(draft.body, "\n\n-- \nAnn E.");
+        let intro = draft.intro.clone().unwrap();
+        assert_eq!(intro, "On Monday, Shop <shop@example.com> wrote:");
+        draft.body = "Two, please".into();
+        let sent = build(&draft, "", vec![], Some(raw.as_bytes()), None).unwrap();
+        let shown = message::body(&sent.raw);
+        let html = shown.html.unwrap();
+        let order = [
+            "bgcolor=red",
+            "Two, please",
+            "wrote:",
+            "<blockquote",
+            "<b>Half</b>",
+        ];
+        let places: Vec<_> = order.iter().map(|t| html.find(t).unwrap()).collect();
+        assert!(places.is_sorted(), "{html}");
+        assert!(html.contains("</blockquote></body>"));
+        let text = shown.text.replace("\r\n", "\n");
+        assert!(
+            text.contains(&format!("Two, please\n\n{intro}\n> Half price")),
+            "{text}"
+        );
+
+        draft.body += &quote_as_text(&intro, raw.as_bytes());
+        draft.intro = None;
+        let sent = build(&draft, "", vec![], None, None).unwrap();
+        let shown = message::body(&sent.raw);
+        assert!(shown.html.is_none());
+        assert_eq!(shown.text.replace("\r\n", "\n").trim_end(), text.trim_end());
     }
 
     #[test]

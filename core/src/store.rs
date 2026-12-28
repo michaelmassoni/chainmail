@@ -232,6 +232,26 @@ impl View {
     }
 }
 
+/// Narrows a search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Only this folder, instead of everywhere.
+    pub within: Option<View>,
+    pub unread: bool,
+    pub files: bool,
+    /// Spam and trash as well, when looking everywhere.
+    pub hidden: bool,
+    /// The conversation being read. It stays among the unread ones until you leave it.
+    pub keep: Option<(String, String)>,
+}
+
+impl Filter {
+    /// Whether it says something without any words to look for.
+    pub fn is_enough(&self, text: &str) -> bool {
+        text.trim().is_empty() && (self.unread || self.files)
+    }
+}
+
 /// Where to move mail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -685,13 +705,18 @@ impl Store {
     }
 
     /// Conversations with a message that has all of these words, or words that start with them,
-    /// each with the folder it was found in. That's where the conversation mainly is, unless only
-    /// a deleted or spam message matches.
-    pub fn search(&self, text: &str) -> Result<Vec<(Thread, i64)>> {
+    /// and passes the filter. Each comes with the folder it was found in. That's where the
+    /// conversation mainly is, unless only a deleted or spam message matches.
+    pub fn search(&self, text: &str, filter: &Filter) -> Result<Vec<(Thread, i64)>> {
         let words: Vec<String> = words(text).iter().map(|w| format!("\"{w}\"*")).collect();
-        if words.is_empty() {
+        if words.is_empty() && !filter.is_enough(text) {
             return Ok(Vec::new());
         }
+        let matching = if words.is_empty() {
+            "?1 = ''"
+        } else {
+            "id IN (SELECT rowid FROM search WHERE search MATCH ?1)"
+        };
         // With a single MAX(), SQLite takes the other columns from that newest row.
         let query = format!(
             "SELECT account, thread, newest, subject, from_name, recipients, preview, unread, files,
@@ -706,7 +731,8 @@ impl Store {
                     (SELECT f.id FROM shown s JOIN folders f ON f.id = s.folder
                      JOIN messages m ON m.id = s.message
                      WHERE m.account = hits.account AND m.thread = hits.thread
-                       AND (f.role IN ('trash', 'junk')) = (hits.kept = 0)
+                       AND CASE WHEN ?2 THEN f.role = ?3 OR f.id = ?4
+                           ELSE (f.role IN ('trash', 'junk')) = (hits.kept = 0) END
                      ORDER BY {MAIN_FIRST} LIMIT 1) AS place
                 FROM (
                     SELECT account, thread, MAX(date) AS newest, subject, from_name, recipients,
@@ -715,8 +741,13 @@ impl Store {
                                     WHERE s.message = messages.id
                                       AND f.role NOT IN ('trash', 'junk'))) AS kept
                     FROM messages
-                    WHERE id IN (SELECT rowid FROM search WHERE search MATCH ?1)
-                      AND EXISTS (SELECT 1 FROM shown WHERE message = messages.id)
+                    WHERE {matching}
+                      AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                                  WHERE s.message = messages.id
+                                    AND CASE WHEN ?2 THEN f.role = ?3 OR f.id = ?4
+                                        ELSE ?5 OR f.role NOT IN ('trash', 'junk') END)
+                      AND (NOT ?6 OR seen = 0 OR (account = ?8 AND thread = ?9))
+                      AND (NOT ?7 OR attachments > 0)
                       -- On Gmail it's in All Mail as well, until the server hears about it.
                       AND NOT EXISTS (SELECT 1 FROM actions
                                       WHERE message = messages.id AND kind = 'trash')
@@ -725,15 +756,32 @@ impl Store {
              ) found
              ORDER BY newest DESC, thread"
         );
+        let (role, folder) = filter.within.map_or(("", 0), View::ids);
+        let (account, thread) = filter.keep.clone().unwrap_or_default();
+        let values = params![
+            words.join(" "),
+            filter.within.is_some(),
+            role,
+            folder,
+            filter.hidden,
+            filter.unread,
+            filter.files,
+            account,
+            thread
+        ];
         Ok(self
             .db
             .prepare_cached(&query)?
-            .query_map([words.join(" ")], |r| Ok((thread_row(r)?, r.get(10)?)))?
+            .query_map(values, |r| Ok((thread_row(r)?, r.get(10)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Drafts and unsent messages with all of these words, or words that start with them.
-    pub fn search_unsent(&self, text: &str) -> Result<Vec<Outgoing>> {
+    pub fn search_unsent(&self, text: &str, filter: &Filter) -> Result<Vec<Outgoing>> {
+        let elsewhere = filter.within.is_some_and(|w| w != View::Unsent);
+        if elsewhere || filter.unread {
+            return Ok(Vec::new());
+        }
         let wanted: Vec<String> = words(text).iter().map(|w| w.to_lowercase()).collect();
         let mut found = self.unsent()?;
         found.retain(|m| {
@@ -745,7 +793,9 @@ impl Store {
                         .any(|(n, _)| !t[..n].ends_with(char::is_alphanumeric))
                 })
             };
-            !wanted.is_empty() && wanted.iter().all(starts)
+            (!wanted.is_empty() || filter.is_enough(text))
+                && wanted.iter().all(starts)
+                && (!filter.files || m.has_files)
         });
         Ok(found)
     }
@@ -919,6 +969,20 @@ impl Store {
             params![account, thread, all, folder, kind, to],
         )?;
         Ok(moved > 0)
+    }
+
+    /// Moves everything stored of a folder to the trash, like [`Store::move_thread`]. Returns how
+    /// many conversations that is.
+    pub fn empty(&self, view: View) -> Result<usize> {
+        let count = self.threads(view)?.len();
+        let (all, folder) = view.ids();
+        self.db.execute(
+            "INSERT INTO actions (folder, uid, message, kind, held)
+             SELECT l.folder, l.uid, l.message, 'trash', 1
+             FROM shown l JOIN folders f ON f.id = l.folder WHERE f.role = ?1 OR f.id = ?2",
+            params![all, folder],
+        )?;
+        Ok(count)
     }
 
     /// Takes back moves that haven't been released.
@@ -1765,8 +1829,12 @@ mod tests {
             "From: bob@example.com\r\nSubject: Hi\r\n\r\nThe receipts",
         );
         mail(&mut s, f[2], 3, "Subject: receipt\r\n\r\nthrown away");
+        let all = Filter {
+            hidden: true,
+            ..Filter::default()
+        };
         let find = |s: &Store, text: &str| -> Vec<String> {
-            let found = s.search(text).unwrap();
+            let found = s.search(text, &all).unwrap();
             found.into_iter().map(|(t, _)| t.thread).collect()
         };
         assert_eq!(find(&s, "receipt"), ["t3", "t2", "t1"]);
@@ -1792,17 +1860,41 @@ mod tests {
         assert_eq!(home(&s, "t3"), None);
         // Each result says where it is: the inbox before the archive, and trash only if it must.
         let place = |s: &Store, text: &str| {
-            let (thread, id) = s.search(text).unwrap().remove(0);
+            let (thread, id) = s.search(text, &all).unwrap().remove(0);
             (f.iter().position(|f| *f == id).unwrap(), thread.count)
         };
         assert_eq!(place(&s, "cafe"), (0, 1));
         assert_eq!(place(&s, "bob"), (1, 1));
         assert_eq!(place(&s, "thrown"), (2, 1));
+        // Narrowed down. Trash only counts when asked for, or when looking in it.
+        let found = |text: &str, change: fn(&mut Filter, &[i64])| -> Vec<String> {
+            let mut filter = Filter::default();
+            change(&mut filter, &f);
+            let found = s.search(text, &filter).unwrap();
+            found.into_iter().map(|(t, _)| t.thread).collect()
+        };
+        assert_eq!(found("receipt", |_, _| ()), ["t2", "t1"]);
+        assert_eq!(
+            found("receipt", |x, f| x.within = Some(View::Folder(f[2]))),
+            ["t3"]
+        );
+        assert_eq!(
+            found("receipt", |x, _| x.within = Some(View::All(Role::Inbox))),
+            ["t1"]
+        );
+        assert_eq!(found("receipt", |x, _| x.unread = true), ["t2"]);
+        assert_eq!(found("", |x, _| x.unread = true), ["t2"]);
+        assert!(found("receipt", |x, _| x.files = true).is_empty());
+        let reading = |x: &mut Filter, _: &[i64]| {
+            x.unread = true;
+            x.keep = Some((ANN.into(), "t1".into()));
+        };
+        assert_eq!(found("receipt", reading), ["t2", "t1"]);
         let mut draft = Draft::default();
         (draft.to, draft.body) = ("zoe@shop.example".into(), "About the CAFÉ".into());
         s.save_draft(None, ANN, &draft).unwrap();
         for (text, count) in [("shop café", 1), ("afé", 0), ("shop bob", 0), ("", 0)] {
-            assert_eq!(s.search_unsent(text).unwrap().len(), count, "{text}");
+            assert_eq!(s.search_unsent(text, &all).unwrap().len(), count, "{text}");
         }
         let new = s.arrived(f[1], 2).unwrap();
         assert_eq!((new.len(), new[0].subject.as_str()), (1, "Hi"));
@@ -1939,10 +2031,10 @@ mod tests {
             .unwrap();
         s.db.pragma_update(None, "user_version", 2).unwrap();
         let mut s = Store::prepare(s.db).unwrap();
-        assert!(s.search("bob").unwrap().is_empty());
+        assert!(s.search("bob", &Filter::default()).unwrap().is_empty());
         assert!(s.index(20).unwrap());
         assert!(!s.index(20).unwrap());
-        assert_eq!(s.search("bob").unwrap().len(), 1);
+        assert_eq!(s.search("bob", &Filter::default()).unwrap().len(), 1);
         assert_eq!(s.threads(View::Folder(sent)).unwrap().len(), 1);
         assert_eq!(
             s.people("bob").unwrap(),

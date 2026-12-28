@@ -415,6 +415,23 @@ impl List {
         self.show_ticks();
     }
 
+    /// Every conversation listed, in order.
+    pub fn keys(&self) -> Vec<Key> {
+        (0..self.len())
+            .filter_map(|n| self.get(n))
+            .map(|i| (i.thread.account, i.thread.thread))
+            .collect()
+    }
+
+    /// Puts the keyboard focus on a row, so the arrow keys go on from there.
+    pub fn focus(&self, position: u32) {
+        if position < self.len() {
+            self.view
+                .scroll_to(position, gtk::ListScrollFlags::FOCUS, None);
+            self.view.grab_focus();
+        }
+    }
+
     pub fn scroll_to(&self, position: u32) {
         if position < self.len() {
             self.view

@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::Result;
 use crate::imap::{Imap, Stream, Summary};
 use crate::message;
-use crate::store::{FolderState, Incoming, Role, Store};
+use crate::store::{Filter, Folder, FolderState, Incoming, Role, Store};
 
 pub const DAYS: i64 = 90;
 /// Always keep at least this many, however old, so quiet folders aren't empty.
@@ -156,13 +156,15 @@ async fn download<S: Stream>(
     Ok(())
 }
 
-/// Has the server search every folder, and downloads the newest matches that aren't here yet. Returns how many that was.
+/// Has the server search the folders that the filter allows, and downloads the newest matches that
+/// aren't here yet. Returns how many that was.
 pub async fn search<S: Stream>(
     imap: &mut Imap<S>,
     store: &Mutex<Store>,
     account: &str,
     gmail: bool,
     text: &str,
+    filter: &Filter,
     mut changed: impl FnMut(),
 ) -> Result<usize> {
     const MOST: usize = 100;
@@ -174,18 +176,30 @@ pub async fn search<S: Stream>(
     if !text.is_ascii() {
         query.push_str("CHARSET UTF-8 ");
     }
+    if filter.unread {
+        query.push_str("UNSEEN ");
+    }
     if gmail {
         // Each word in quotes, so none of them acts as one of Gmail's operators.
-        let words: Vec<String> = words.iter().map(|w| format!("\\\"{w}\\\"")).collect();
+        let mut words: Vec<String> = words.iter().map(|w| format!("\\\"{w}\\\"")).collect();
+        if filter.files {
+            words.push("has:attachment".into());
+        }
         query.push_str(&format!("X-GM-RAW \"{}\"", words.join(" ")));
     } else {
         let words: Vec<String> = words.iter().map(|w| format!("TEXT \"{w}\"")).collect();
         query.push_str(&words.join(" "));
     }
     let mut folders = lock(store).folders(account)?;
-    // Gmail's archive is All Mail, which has everything but spam and trash.
-    if gmail && folders.iter().any(|f| f.role == Role::Archive) {
-        folders.retain(|f| matches!(f.role, Role::Archive | Role::Junk | Role::Trash));
+    if let Some(within) = filter.within {
+        folders.retain(|f| within.includes(f));
+    } else {
+        let hidden = |f: &Folder| matches!(f.role, Role::Junk | Role::Trash);
+        folders.retain(|f| filter.hidden || !hidden(f));
+        // Gmail's archive is All Mail, which has everything but spam and trash.
+        if gmail && folders.iter().any(|f| f.role == Role::Archive) {
+            folders.retain(|f| f.role == Role::Archive || hidden(f));
+        }
     }
     let mut found = 0;
     for folder in folders {

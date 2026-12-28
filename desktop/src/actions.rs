@@ -105,6 +105,7 @@ impl App {
     pub fn move_threads(self: &Rc<Self>, threads: &[Key], target: Target) {
         // Only the latest move can be undone.
         self.settle();
+        let before = self.list.keys();
         let mut moved = 0;
         for (account, thread) in threads {
             let view = self.view_for(account, thread);
@@ -143,7 +144,62 @@ impl App {
         }
         self.stop_selecting();
         self.refresh();
+        self.go_past(&before, threads, open);
+        // Undoing brings back what was being read as well.
+        let back = threads.first().filter(|_| open).cloned();
+        self.offer_undo(&title, move |this| {
+            if let Err(e) = this.store.undo() {
+                this.alert("Couldn't Undo", &e.to_string());
+            }
+            this.refresh();
+            if let Some((account, thread)) = &back {
+                this.list.select(account, thread);
+                this.list.focus(this.list.selection.selected());
+            }
+        });
+    }
+
+    /// After something was done to these conversations, goes on to the next one in the list, or the
+    /// one before if there's none after it. `before` is the list as it was.
+    pub fn go_past(self: &Rc<Self>, before: &[Key], done: &[Key], open: bool) {
+        let Some(at) = before.iter().position(|k| done.contains(k)) else {
+            return;
+        };
+        let now = self.list.keys();
+        let (above, below) = before.split_at(at);
+        let mut order = below.iter().chain(above.iter().rev());
+        let next = order.find(|k| !done.contains(k) && now.contains(k));
+        let Some(position) = next.and_then(|k| now.iter().position(|n| n == k)) else {
+            return;
+        };
+        // In a narrow window that would cover the list, so there you choose.
+        if open && !self.panes.is_collapsed() {
+            self.list.selection.set_selected(position as u32);
+        }
+        self.list.focus(position as u32);
+    }
+
+    /// Moves all of the spam being shown to the trash.
+    pub fn empty_spam(self: &Rc<Self>) {
+        self.settle();
+        let view = self.view.get();
+        let count = match self.store.empty(view) {
+            Ok(count) => count,
+            Err(e) => return self.alert("Couldn't Empty Spam", &e.to_string()),
+        };
+        // Older mail that isn't on this computer follows once this can't be undone any more.
+        let folders = self.folders().into_iter().flat_map(|(_, f)| f);
+        let older = folders.filter(|f| f.more && view.includes(f));
+        self.emptying
+            .replace(older.map(|f| (f.account, f.id)).collect());
+        self.close_message();
+        self.refresh();
+        let title = match count {
+            1 => "1 conversation moved to Trash".to_owned(),
+            n => format!("{n} conversations moved to Trash"),
+        };
         self.offer_undo(&title, |this| {
+            this.emptying.take();
             if let Err(e) = this.store.undo() {
                 this.alert("Couldn't Undo", &e.to_string());
             }
@@ -209,6 +265,20 @@ impl App {
         // If this fails, they're sent the next time Satchel starts.
         let _ = self.store.release();
         self.engine.borrow().refresh();
+        let accounts = self.accounts.borrow();
+        for (id, folder) in self.emptying.take().into_iter().filter(|_| !self.demo) {
+            if let Some(account) = accounts.iter().find(|a| a.id() == id) {
+                let task = self.engine.borrow().empty(account, folder);
+                let toasts = self.toasts.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok(Err(e)) = task.await {
+                        let text = format!("Some older spam wasn't moved: {e}");
+                        let toast = adw::Toast::builder().title(text).use_markup(false);
+                        toasts.add_toast(toast.build());
+                    }
+                });
+            }
+        }
     }
 
     /// Ends Satchel, whether or not it's set to keep running. Asks about unsaved drafts first.
@@ -314,18 +384,7 @@ impl App {
                 f.depth,
             ));
         }
-        let popover = gtk::Popover::builder()
-            .child(
-                &gtk::ScrolledWindow::builder()
-                    .child(&list)
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .propagate_natural_height(true)
-                    .max_content_height(360)
-                    .width_request(220)
-                    .build(),
-            )
-            .css_classes(["menu"])
-            .build();
+        let popover = list_popover(&list);
         let (weak, closing) = (Rc::downgrade(self), popover.downgrade());
         list.connect_row_activated(move |_, row| {
             if let Some(popover) = closing.upgrade() {
@@ -567,13 +626,14 @@ impl App {
         match kind {
             Answer::Forward => {
                 let draft = compose::forward(&account, &raw, &when);
-                let original = draft.forwarded.is_some().then_some(&raw[..]);
+                let original = draft.intro.is_some().then_some(&raw[..]);
                 self.compose(draft, &account, &compose::attachments_of(&raw), original);
             }
             Answer::Reply | Answer::ReplyAll => {
                 let everyone = kind == Answer::ReplyAll;
                 let draft = compose::reply(&account, &raw, everyone, &when);
-                self.compose(draft, &account, &[], None);
+                let original = draft.intro.is_some().then_some(&raw[..]);
+                self.compose(draft, &account, &[], original);
             }
         }
     }
@@ -616,6 +676,22 @@ impl App {
         let folders = self.folders().into_iter().flat_map(|(_, f)| f);
         folders.into_iter().find(|f| f.id == id).map(|f| f.account)
     }
+}
+
+/// A menu that scrolls when there are many folders.
+pub fn list_popover(list: &gtk::ListBox) -> gtk::Popover {
+    gtk::Popover::builder()
+        .child(
+            &gtk::ScrolledWindow::builder()
+                .child(list)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(360)
+                .width_request(220)
+                .build(),
+        )
+        .css_classes(["menu"])
+        .build()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -701,21 +777,24 @@ mod tests {
         let press = |name: &str| WidgetExt::activate_action(&this.window, name, None).unwrap();
         let first = this.list.get(0).unwrap().thread;
         assert!(first.unread);
+        let second = this.list.get(1).unwrap().thread;
 
         // Opening marks it read, and nothing leaves until the chance to undo has gone.
         this.list.selection.set_selected(0);
         wait(200);
         assert!(!this.list.get(0).unwrap().thread.unread);
-        let read_marks = this.store.waiting().unwrap();
         press("win.archive");
         assert_eq!(this.list.len(), total - 1);
-        assert!(this.open.borrow().is_none());
+        // The next one takes its place, open and with the focus.
+        assert_eq!(this.list.selection.selected(), 0);
+        let open = || this.open.borrow().clone().map(|(_, thread)| thread);
+        assert_eq!(open(), Some(second.thread.clone()));
         let next = || this.store.next_batch(&first.account).unwrap().unwrap();
         let undo = this.undo.borrow().clone().unwrap();
         undo.emit_by_name::<()>("button-clicked", &[]);
         undo.dismiss();
         assert_eq!(this.list.len(), total);
-        assert_eq!(this.store.waiting().unwrap(), read_marks);
+        assert_eq!(open(), Some(first.thread.clone()));
 
         // A second move settles the first, and undo then only covers the second.
         this.list.selection.set_selected(0);
@@ -727,8 +806,12 @@ mod tests {
         undo.emit_by_name::<()>("button-clicked", &[]);
         undo.dismiss();
         assert_eq!(this.list.len(), total - 1);
-        this.store.finish(&next()).unwrap(); // the read mark
-        let sent = next();
+        // The read marks come first.
+        let mut sent = next();
+        while matches!(sent.change, satchel_core::store::Change::Seen(_)) {
+            this.store.finish(&sent).unwrap();
+            sent = next();
+        }
         assert!(matches!(
             sent.change,
             satchel_core::store::Change::Move(Target::Archive)

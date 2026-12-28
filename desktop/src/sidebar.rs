@@ -443,7 +443,7 @@ pub fn row(icon: &str, title: &str, depth: u32) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&content).build()
 }
 
-fn heading(address: &str, n: usize) -> gtk::ListBoxRow {
+pub fn heading(address: &str, n: usize) -> gtk::ListBoxRow {
     let content = gtk::Box::builder().spacing(8).build();
     content.append(
         &gtk::Box::builder()

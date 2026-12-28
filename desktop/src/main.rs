@@ -34,6 +34,9 @@ const CSS: &str = "
 .reader-text { background: none; }
 .sender-menu > button { padding: 2px 8px; margin-left: -8px; min-height: 0; }
 .place { padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.08); }
+.filter, .filter > button { min-height: 24px; padding: 0 8px; border-radius: 12px; font-size: 0.9em; }
+menubutton.filter { padding: 0; }
+menubutton.filter > button { background: alpha(currentColor, 0.1); }
 .dragged { padding: 6px 12px; }
 .field { min-height: 42px; }
 .field entry { outline: none; padding: 0 2px; }

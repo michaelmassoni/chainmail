@@ -15,7 +15,7 @@ use crate::imap::{Imap, Place, Stream};
 use crate::keyring::{self, Kind};
 use crate::outbox::Outbox;
 use crate::smtp::{self, Mailer};
-use crate::store::{Arrival, Role, Store};
+use crate::store::{Arrival, Filter, Role, Store};
 use crate::{Error, Result, Secret, actions, sync};
 
 const CHECK_EVERY: Duration = Duration::from_secs(120);
@@ -249,18 +249,39 @@ impl Engine {
     }
 
     /// Searches an account on the server. What's found is downloaded, and how many is returned.
-    pub fn search(&self, account: &Account, text: String) -> JoinHandle<Result<usize>> {
+    pub fn search(
+        &self,
+        account: &Account,
+        text: String,
+        filter: Filter,
+    ) -> JoinHandle<Result<usize>> {
         let (account, paths) = (account.clone(), self.paths.clone());
         let (store, events) = (self.store.clone(), self.events.clone());
         self.runtime.spawn(async move {
             let mut imap = connect(&account, &paths).await?;
             let (id, gmail) = (account.id(), account.is_google());
-            let found = sync::search(&mut imap, &store, &id, gmail, &text, || {
+            let found = sync::search(&mut imap, &store, &id, gmail, &text, &filter, || {
                 let _ = events.send(Event::Changed(id.clone()));
             })
             .await?;
             let _ = imap.logout().await;
             Ok(found)
+        })
+    }
+
+    /// Moves mail to the trash that a folder has on the server but not here.
+    pub fn empty(&self, account: &Account, folder: i64) -> JoinHandle<Result<()>> {
+        let (account, paths) = (account.clone(), self.paths.clone());
+        let store = self.store.clone();
+        let worker = self.workers.get(&account.id()).map(|w| w.commands.clone());
+        self.runtime.spawn(async move {
+            let mut imap = connect(&account, &paths).await?;
+            actions::empty(&mut imap, &store, &account.id(), folder).await?;
+            if let Some(worker) = worker {
+                let _ = worker.send(Command::Open(folder));
+            }
+            let _ = imap.logout().await;
+            Ok(())
         })
     }
 

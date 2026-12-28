@@ -1,10 +1,11 @@
 //! Searching, and moving about with the keyboard.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use satchel_core::store::{Folder, Role, Thread, View};
+use satchel_core::store::{Filter, Folder, Role, Thread, View};
 
 use crate::list::Place;
 use crate::window::App;
@@ -14,6 +15,12 @@ const ON_SERVER: &str = "Search Older Mail on the Server";
 pub struct Search {
     pub bar: gtk::SearchBar,
     entry: gtk::SearchEntry,
+    /// Where to look. `None` is everywhere.
+    pub within: RefCell<Option<View>>,
+    place: gtk::MenuButton,
+    unread: gtk::ToggleButton,
+    files: gtk::ToggleButton,
+    hidden: gtk::ToggleButton,
     /// Under the results. What's on this computer is found as you type; the rest takes a click.
     pub server: gtk::Button,
 }
@@ -21,10 +28,36 @@ pub struct Search {
 impl Search {
     pub fn new() -> Self {
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search all mail")
+            .placeholder_text("Search")
             .hexpand(true)
             .build();
-        let bar = gtk::SearchBar::builder().child(&entry).build();
+        let place = gtk::MenuButton::builder()
+            .always_show_arrow(true)
+            .tooltip_text("Where to search")
+            .css_classes(["filter"])
+            .build();
+        let toggle = |label: &str, tip: &str| {
+            gtk::ToggleButton::builder()
+                .label(label)
+                .tooltip_text(tip)
+                .css_classes(["filter"])
+                .build()
+        };
+        let unread = toggle("Unread", "Only unread messages");
+        let files = toggle("Attachments", "Only messages with attachments");
+        let hidden = toggle("Spam & Trash", "Search Spam and Trash too");
+        let filters = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .build();
+        filters.append(&place);
+        for filter in [&unread, &files, &hidden] {
+            filters.append(filter);
+        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&entry);
+        content.append(&filters);
+        let bar = gtk::SearchBar::builder().child(&content).build();
         bar.connect_entry(&entry);
         let server = gtk::Button::builder()
             .label(ON_SERVER)
@@ -34,13 +67,38 @@ impl Search {
             .margin_top(8)
             .margin_bottom(8)
             .build();
-        Self { bar, entry, server }
+        Self {
+            bar,
+            entry,
+            within: RefCell::default(),
+            place,
+            unread,
+            files,
+            hidden,
+            server,
+        }
     }
 
-    /// What's being searched for, if anything.
+    /// What's being searched for. It can be empty if the filters are enough. `None` when not
+    /// searching.
     pub fn text(&self) -> Option<String> {
-        let text = self.entry.text();
-        (self.bar.is_search_mode() && !text.trim().is_empty()).then(|| text.trim().to_owned())
+        let text = self.entry.text().trim().to_owned();
+        (self.bar.is_search_mode() && (!text.is_empty() || self.filter().is_enough(&text)))
+            .then_some(text)
+    }
+
+    fn toggles(&self) -> [&gtk::ToggleButton; 3] {
+        [&self.unread, &self.files, &self.hidden]
+    }
+
+    pub fn filter(&self) -> Filter {
+        Filter {
+            within: *self.within.borrow(),
+            unread: self.unread.is_active(),
+            files: self.files.is_active(),
+            hidden: self.hidden.is_active(),
+            keep: None,
+        }
     }
 }
 
@@ -60,8 +118,15 @@ impl App {
             .connect_search_mode_enabled_notify(move |bar| {
                 if let Some(this) = weak.upgrade() {
                     if bar.is_search_mode() {
+                        // All Inboxes is where you start, so it's no choice of a place.
+                        let view = this.view.get();
+                        let here = (view != View::All(Role::Inbox)).then_some(view);
+                        this.search_within(here);
                         this.search.entry.grab_focus();
                     } else {
+                        for filter in this.search.toggles() {
+                            filter.set_active(false);
+                        }
                         this.show_results();
                     }
                 }
@@ -76,11 +141,89 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
+        self.search.place.set_create_popup_func(move |button| {
+            if let Some(this) = weak.upgrade() {
+                button.set_popover(Some(&this.place_picker()));
+            }
+        });
+        for filter in self.search.toggles() {
+            let weak = Rc::downgrade(self);
+            filter.connect_toggled(move |_| {
+                if let Some(this) = weak.upgrade()
+                    && this.search.bar.is_search_mode()
+                {
+                    this.show_results();
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
         self.search.server.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.search_server();
             }
         });
+    }
+
+    /// Chooses where to search: one folder, or everywhere.
+    pub fn search_within(self: &Rc<Self>, view: Option<View>) {
+        self.search.within.replace(view);
+        let folders = self.folders().into_iter().flat_map(|(_, f)| f);
+        let folder = folders
+            .into_iter()
+            .find(|f| view == Some(View::Folder(f.id)));
+        let title = match (view, folder) {
+            (None, _) => "Everywhere".to_owned(),
+            (_, Some(folder)) => folder.title,
+            (Some(view), None) => crate::sidebar::title(view).to_owned(),
+        };
+        let label = gtk::Label::builder()
+            .label(title)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(16)
+            .build();
+        self.search.place.set_child(Some(&label));
+        // In one folder, there's nothing to leave out.
+        self.search.hidden.set_visible(view.is_none());
+        self.show_results();
+    }
+
+    /// Everywhere, and each folder.
+    fn place_picker(self: &Rc<Self>) -> gtk::Popover {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        let mut views = vec![None];
+        list.append(&crate::sidebar::row(
+            "satchel-search-symbolic",
+            "Everywhere",
+            0,
+        ));
+        let accounts = self.folders();
+        for (n, (address, folders)) in accounts.iter().enumerate() {
+            if accounts.len() > 1 {
+                let heading = crate::sidebar::heading(address, n);
+                heading.set_activatable(false);
+                list.append(&heading);
+                views.push(None);
+            }
+            for f in folders {
+                let icon = crate::sidebar::icon(f.role);
+                list.append(&crate::sidebar::row(icon, &f.title, f.depth));
+                views.push(Some(View::Folder(f.id)));
+            }
+        }
+        let popover = crate::actions::list_popover(&list);
+        let (weak, closing) = (Rc::downgrade(self), popover.downgrade());
+        list.connect_row_activated(move |_, row| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+            if let (Some(this), Some(view)) = (weak.upgrade(), views.get(row.index() as usize)) {
+                this.search_within(*view);
+            }
+        });
+        popover
     }
 
     fn show_results(self: &Rc<Self>) {
@@ -109,10 +252,18 @@ impl App {
         };
         self.search.server.set_label("Searching…");
         self.search.server.set_sensitive(false);
-        let accounts = self.accounts.borrow().clone();
+        let filter = self.search.filter();
+        let mut accounts = self.accounts.borrow().clone();
+        // Only accounts with a folder to look in.
+        accounts.retain(|a| {
+            let folders = self.store.folders(&a.id()).unwrap_or_default();
+            filter
+                .within
+                .is_none_or(|w| folders.iter().any(|f| w.includes(f)))
+        });
         let tasks: Vec<_> = accounts
             .iter()
-            .map(|a| self.engine.borrow().search(a, text.clone()))
+            .map(|a| self.engine.borrow().search(a, text.clone(), filter.clone()))
             .collect();
         let this = self.clone();
         glib::spawn_future_local(async move {
@@ -130,7 +281,7 @@ impl App {
                 this.say(problem);
             }
             // By now it may be about something else.
-            if this.search.text() != Some(text) {
+            if this.search.text() != Some(text) || this.search.filter() != filter {
                 return;
             }
             this.refresh();
@@ -163,7 +314,9 @@ impl App {
     /// Everything that matches a search, with where it is.
     pub fn results(&self, text: &str) -> Vec<(Thread, Place)> {
         let folders: Vec<Folder> = self.folders().into_iter().flat_map(|(_, f)| f).collect();
-        let found = self.store.search(text).unwrap_or_default();
+        let mut filter = self.search.filter();
+        filter.keep = self.open.borrow().clone();
+        let found = self.store.search(text, &filter).unwrap_or_default();
         let mut results: Vec<(Thread, Place)> = found
             .into_iter()
             .filter_map(|(thread, id)| {
@@ -176,7 +329,7 @@ impl App {
                 Some((thread, place))
             })
             .collect();
-        let unsent = self.store.search_unsent(text).unwrap_or_default();
+        let unsent = self.store.search_unsent(text, &filter).unwrap_or_default();
         results.extend(unsent.iter().map(|message| {
             let place = Place {
                 view: View::Unsent,
@@ -394,13 +547,68 @@ mod tests {
         assert!(this.composers.borrow().is_empty());
         this.store.discard(id).unwrap();
 
-        this.search_for("nothing-like-this");
-        wait(400);
-        assert_eq!(this.list.len(), 0);
+        // Filters. Spam and trash only when asked for.
+        let count = |text: &str| {
+            this.search_for(text);
+            wait(400);
+            this.list.len()
+        };
+        let shown = count("seed");
+        this.search.hidden.set_active(true);
+        assert_eq!(this.list.len(), shown + 2);
+        this.search.hidden.set_active(false);
+        this.search_within(Some(View::All(Role::Trash)));
+        assert_eq!(this.list.len(), 1);
+        assert!(!this.search.hidden.is_visible());
+        this.search_within(None);
+        assert_eq!(this.list.len(), shown);
+        assert_eq!(count(""), total);
+        this.search.files.set_active(true); // enough without any words
+        assert_eq!(this.list.len(), 1);
+        this.search.files.set_active(false);
+        // Reading an unread one doesn't take it away.
+        this.search.unread.set_active(true);
+        let unread = this.list.len();
+        this.list.selection.set_selected(unread - 1);
+        wait(300);
+        assert_eq!(this.list.len(), unread);
+        assert!(this.open.borrow().is_some());
+        WidgetExt::activate_action(&this.window, "win.mark-unread", None).unwrap();
+        this.search.bar.set_search_mode(false);
+        // From a folder, it starts with that folder.
+        let trash = this.folders()[1]
+            .1
+            .iter()
+            .find(|f| f.role == Role::Trash)
+            .cloned();
+        let trash = View::Folder(trash.unwrap().id);
+        this.show_view(trash);
+        assert_eq!(count("seed"), 1);
+        assert_eq!(*this.search.within.borrow(), Some(trash));
+        this.show_view(View::All(Role::Inbox));
+        assert_eq!(count("nothing-like-this"), 0);
+        assert!(this.search.within.borrow().is_none());
         // Leaving brings the folder back as it was.
         this.search.bar.set_search_mode(false);
         wait(100);
         assert_eq!(this.list.len(), total);
+
+        // Emptying spam takes everything in it, and can be undone.
+        let spam = this.folders()[1]
+            .1
+            .iter()
+            .find(|f| f.role == Role::Junk)
+            .cloned();
+        this.show_view(View::Folder(spam.unwrap().id));
+        assert!(this.empty_spam.is_visible());
+        assert_eq!(this.list.len(), 1);
+        this.empty_spam.emit_clicked();
+        assert_eq!(this.list.len(), 0);
+        assert!(!this.empty_spam.is_visible());
+        let undo = this.undo.borrow().clone().unwrap();
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(this.list.len(), 1);
 
         // From a notification, with a search still open.
         this.search_for("nothing-like-this");

@@ -63,6 +63,36 @@ async fn perform<S: Stream>(
     }
 }
 
+/// Moves to the trash what a folder has on the server but not here. Mail that came in since the
+/// last sync is left alone, because you haven't seen it.
+pub async fn empty<S: Stream>(
+    imap: &mut Imap<S>,
+    store: &Mutex<Store>,
+    account: &str,
+    folder: i64,
+) -> Result<()> {
+    let folders = lock(store).folders(account)?;
+    let Some(from) = folders.into_iter().find(|f| f.id == folder) else {
+        return Ok(());
+    };
+    let (_, trash) = find(imap, store, account, Target::Trash).await?;
+    let before = lock(store).state(folder)?;
+    let now = imap.select(&from.name).await?;
+    let Some(next) = before
+        .uid_next
+        .filter(|_| before.uid_validity == now.uid_validity)
+    else {
+        return Ok(());
+    };
+    let known = lock(store).uids(folder)?;
+    let mut older = imap.uid_search("ALL").await?;
+    older.retain(|uid| *uid < next && !known.contains(uid));
+    for batch in older.chunks(500) {
+        imap.uid_move(&uid_set(batch), &trash).await?;
+    }
+    Ok(())
+}
+
 /// Puts copies of sent mail in Sent, for servers that don't do it themselves.
 pub async fn file_sent<S: Stream>(
     imap: &mut Imap<S>,

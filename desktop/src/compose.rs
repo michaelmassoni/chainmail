@@ -207,12 +207,27 @@ impl Composer {
             .margin_end(10)
             .css_classes(["field"])
             .build();
+        let answers = draft.answers;
         about.append(
             &gtk::Label::builder()
-                .label("Forwarded message")
+                .label(if answers {
+                    "Original message"
+                } else {
+                    "Forwarded message"
+                })
                 .hexpand(true)
                 .xalign(0.0)
                 .css_classes(["dim-label"])
+                .build(),
+        );
+        about.append(
+            &gtk::Button::builder()
+                .label("Quote as Text")
+                .tooltip_text("Put it in the message as plain text, to answer between its lines")
+                .valign(gtk::Align::Center)
+                .margin_end(6)
+                .visible(answers)
+                .action_name("compose.quote-as-text")
                 .build(),
         );
         about.append(
@@ -329,6 +344,7 @@ impl Composer {
         action("attach", Self::choose_files);
         action("discard", Self::discard);
         action("leave-out", Self::leave_out);
+        action("quote-as-text", Self::quote_as_text);
         self.window.insert_action_group("compose", Some(&actions));
         let shortcuts = gtk::ShortcutController::new();
         // Before the text box, which would otherwise insert a line.
@@ -826,14 +842,14 @@ impl Composer {
             .save()
             .and_then(|id| self.app.store.set_original(id, Some(raw)));
         if let Err(e) = kept {
-            self.draft.borrow_mut().forwarded = None;
+            self.draft.borrow_mut().intro = None;
             self.alert("Couldn't Include the Message", &e.to_string());
         }
         self.show_original();
     }
 
     fn leave_out(self: &Rc<Self>) {
-        self.draft.borrow_mut().forwarded = None;
+        self.draft.borrow_mut().intro = None;
         let done = self
             .save()
             .and_then(|id| self.app.store.set_original(id, None));
@@ -843,8 +859,25 @@ impl Composer {
         self.show_original();
     }
 
+    /// Gives up the original's formatting, so it can be edited and answered line by line.
+    fn quote_as_text(self: &Rc<Self>) {
+        let raw = self
+            .id
+            .get()
+            .and_then(|id| self.app.store.original(id).ok()?);
+        let intro = self.draft.borrow().intro.clone();
+        if let (Some(raw), Some(intro)) = (raw, intro) {
+            let buffer = self.body.buffer();
+            let quote = compose::quote_as_text(&intro, &raw);
+            buffer.insert(&mut buffer.end_iter(), &quote);
+            buffer.place_cursor(&buffer.start_iter());
+            self.leave_out();
+            self.body.grab_focus();
+        }
+    }
+
     fn show_original(&self) {
-        let included = self.draft.borrow().forwarded.is_some();
+        let included = self.draft.borrow().intro.is_some();
         let raw = self.id.get().filter(|_| included);
         let raw = raw.and_then(|id| self.app.store.original(id).ok().flatten());
         let html = raw.and_then(|raw| satchel_core::message::body(&raw).html);
@@ -1213,6 +1246,7 @@ mod tests {
         assert!(c.current().subject.starts_with("Re: "));
         assert!(c.text().contains("\n> "));
         assert!(c.current().in_reply_to.is_some());
+        assert!(!c.original.is_visible(), "plain text stays editable");
         assert_eq!(c.body.buffer().cursor_position(), 0);
         c.close();
 
@@ -1222,6 +1256,14 @@ mod tests {
             .unwrap();
         this.list.selection.set_selected(html);
         wait(200);
+        // So does a reply, unless it's to be quoted as text.
+        this.answer(Answer::Reply);
+        let c = composer();
+        assert!(c.original.is_visible() && !c.text().contains("> "));
+        press(&c, "compose.quote-as-text");
+        assert!(!c.original.is_visible() && c.text().contains("\n> "));
+        assert_eq!(c.body.buffer().cursor_position(), 0);
+        answer(&c, "discard");
         this.answer(Answer::Forward);
         let c = composer();
         let id = c.id.get().unwrap();

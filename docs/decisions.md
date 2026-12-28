@@ -42,6 +42,11 @@
 - **Archive, delete and move** act on a conversation's messages in the folder being shown. Your
   replies in Sent stay there. Archive is only for inboxes, since on Gmail archiving from a label
   would remove the label.
+- **After archiving, deleting or moving** the open conversation, the next one opens, or the one
+  before at the end of the list. In a narrow window, where a message covers the list, the list comes
+  back instead. Undo goes back to what was open.
+- **Empty Spam** moves everything to Trash, with the same chance to undo. Older spam that isn't
+  downloaded follows, except what arrived since the last sync, because nobody has seen it.
 - **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with
   neither `MOVE` nor `UIDPLUS` can't move mail safely, so Satchel refuses.
 - **Opening a conversation marks all of it read.** Mark as Unread applies to its newest message.
@@ -71,9 +76,14 @@
 - **Forwarding** keeps the original's formatting and embedded pictures below your plain-text note.
   The original can be left out but not edited. Its remote images stay blocked here, but the
   recipient's app may load them.
-- **Search** looks through the mail on this computer as you type, in every account and folder,
-  including Spam, Trash and drafts. Search Server asks the servers for older mail, only when
-  clicked. Each result shows its folder. A conversation in several counts as being in the inbox if
+- **Replying** does the same, with the original as a quote. "Quote as Text" turns it into plain text
+  that can be edited and answered line by line. A plain message is always quoted that way. What you
+  write is plain text either way.
+- **Search** looks through the mail on this computer as you type, and drafts. It starts with the
+  folder you're in, or everywhere from All Inboxes, and the place can be changed. Spam and Trash are
+  left out of a search everywhere unless you add them. Unread and Attachments also work without any
+  words. Search Server asks the servers for older mail in the same places, only when clicked.
+- **Each search result shows its folder.** A conversation in several counts as being in the inbox if
   it's there, and in Spam or Trash only if nothing else in it matches.
 - **Actions on a search result** apply to the folder it's in, not the one shown before searching.
 - **Notifications** are only for mail that arrives after the first sync. The sender chooses their

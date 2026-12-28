@@ -71,7 +71,10 @@ shots() { # which display; in each, shots that change what others show come last
       printf '["ann@example.org\\u001fPersonal","ann.example@gmail.com"]' \
         > "$tmp/two/data/collapsed.json"
       shot attachment 1100x760 1
-      shot search 1100x760 0 SATCHEL_SHOW=search
+      shot search 1100x760 9999 SATCHEL_SHOW=search
+      shot search-folder 1100x760 9999 SATCHEL_SHOW=search-folder
+      shot spam 1100x760 0 SATCHEL_SHOW=spam
+      shot reply-html 1100x760 2 SATCHEL_SHOW=reply
       ;;
     three)
       shot narrow 420x720 9999
