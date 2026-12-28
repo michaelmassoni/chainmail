@@ -175,7 +175,7 @@ impl Reader {
         more.append(Some("Save as File…"), Some("win.save-message"));
         buttons.append(
             &gtk::MenuButton::builder()
-                .icon_name("view-more-symbolic")
+                .icon_name("satchel-more-symbolic")
                 .tooltip_text("More")
                 .menu_model(&more)
                 .build(),

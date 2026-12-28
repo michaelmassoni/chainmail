@@ -17,5 +17,7 @@
     <file>satchel-read-symbolic.svg</file>
     <file>satchel-select-symbolic.svg</file>
     <file>satchel-select-all-symbolic.svg</file>
+    <file>satchel-menu-symbolic.svg</file>
+    <file>satchel-more-symbolic.svg</file>
   </gresource>
 </gresources>

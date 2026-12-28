@@ -12,9 +12,9 @@
 - **Google endpoints are fixed in code**, not read from the client file, so a tampered file
   can't send tokens elsewhere.
 - **TLS** uses rustls with `aws-lc-rs` and the system's certificates.
-- **Icons** are Adwaita's plus a few newer ones from GNOME's Icon Development Kit, built into the
-  app (`desktop/data/symbolic`). They don't come from the system theme: loading Papirus slows startup (measured in
-  Jotdown, see `desktop/src/desktop.rs`).
+- **Icons** are from Lucide, picked by hand and built into the app (`desktop/data/symbolic`), with
+  Adwaita's for small arrows and the like. They don't come from the system theme: loading
+  Papirus slows startup (measured in Jotdown, see `desktop/src/desktop.rs`).
 - **Reading pane:** a conversation is a short list of its messages above the chosen one, rather
   than every message stacked in one long page. Stacking web views needs scripts to measure their
   height and breaks scrolling; this way scripts stay fully off.

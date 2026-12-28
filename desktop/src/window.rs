@@ -199,7 +199,7 @@ fn build(
         .build();
     side_header.pack_end(
         &gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
+            .icon_name("satchel-menu-symbolic")
             .tooltip_text("Menu")
             .menu_model(&menu)
             .primary(true)
