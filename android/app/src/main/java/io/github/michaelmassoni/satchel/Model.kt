@@ -85,9 +85,6 @@ class Model(application: Application) : AndroidViewModel(application) {
         private set
     private var most by mutableIntStateOf(PAGE)
 
-    /** How long the list was when older mail was last asked for, so it's asked once. */
-    private var askedAt = -1
-
     /** Keeps the screen up to date for as long as it's visible. */
     suspend fun watch() {
         combine(app.mail.filterNotNull(), app.changes) { mail, _ -> mail }.collectLatest {
@@ -139,7 +136,6 @@ class Model(application: Application) : AndroidViewModel(application) {
         place = next
         listing = null
         most = PAGE
-        askedAt = -1
         withMail {
             io { it.open(next) }
             reload(it)
@@ -165,22 +161,29 @@ class Model(application: Application) : AndroidViewModel(application) {
         is Place.Folder -> folders.find { it.id == of.id }?.title ?: ""
     }
 
-    /** The end of the list is near. */
+    /** The end of the list is near, so shows more. There may be some on the phone, and only then on the server. */
     fun more() {
-        val size = listing?.conversations?.size ?: return
-        if (listing?.more != true || size == askedAt) return
-        askedAt = size
-        withMail {
-            // There may be more on the phone, and only then on the server.
-            if (size >= most) most += PAGE else io { it.loadOlder(place) }
-            reload(it)
+        val now = listing ?: return
+        when {
+            now.more -> withMail {
+                most = maxOf(most, now.conversations.size + PAGE)
+                reload(it)
+            }
+            // What's been asked for has to come first.
+            now.missing > 0u && now.pending.isEmpty() -> withMail {
+                io { it.loadOlder(place) }
+                reload(it)
+            }
         }
     }
 
     fun refresh() = withMail {
         refreshing = true
-        askedAt = -1
-        io { it.refresh() }
+        io {
+            // Puts what's being looked at first.
+            it.open(place)
+            it.refresh()
+        }
         delay(700)
         withTimeoutOrNull(30_000) {
             app.statuses.first { all -> all.values.none { it is Status.Syncing } }

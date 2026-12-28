@@ -126,6 +126,8 @@ pub struct Arrival {
 pub trait Listener: Send + Sync {
     fn changed(&self, account: String);
     fn status(&self, account: String, status: Status);
+    /// How many messages are left to download into a folder.
+    fn loading(&self, folder: i64, left: u32);
     fn new_mail(&self, mail: Vec<Arrival>);
     fn problem(&self, message: String);
 }
@@ -270,8 +272,12 @@ pub struct Conversation {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Listing {
     pub conversations: Vec<Conversation>,
-    /// There is more here or on the server. Ask for a longer list, and call `load_older`.
+    /// There is more here. Ask for a longer list.
     pub more: bool,
+    /// Messages that are only on the server, as of the last check. `load_older` fetches some.
+    pub missing: u32,
+    /// Folders of this place whose mail is still to come, whether or not it's coming right now.
+    pub pending: Vec<Folder>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -504,8 +510,8 @@ impl Satchel {
 
     /// Keeps a place fresh from now on, starting with a check.
     pub fn open(&self, place: Place) -> Result<()> {
-        for (account, folder) in self.within(place, false)? {
-            lock(&self.engine).open_folder(&account, folder);
+        for f in self.within(place)? {
+            lock(&self.engine).open_folder(&f.account, f.id);
         }
         Ok(())
     }
@@ -513,7 +519,11 @@ impl Satchel {
     /// The newest conversations in a place.
     pub fn list(&self, place: Place, most: u32) -> Result<Listing> {
         let threads = lock(&self.store).threads(place.into())?;
-        let more = threads.len() > most as usize || !self.within(place, true)?.is_empty();
+        let more = threads.len() > most as usize;
+        let folders = self.within(place)?;
+        let missing = folders.iter().filter(|f| f.more).map(|f| f.missing).sum();
+        let pending = folders.into_iter().filter(|f| f.pending);
+        let pending = pending.map(folder).collect();
         let conversation = |t: satchel_core::store::Thread| Conversation {
             account: t.account,
             thread: t.thread,
@@ -533,13 +543,15 @@ impl Satchel {
                 .map(conversation)
                 .collect(),
             more,
+            missing,
+            pending,
         })
     }
 
     /// Asks the servers for older mail.
     pub fn load_older(&self, place: Place) -> Result<()> {
-        for (account, folder) in self.within(place, true)? {
-            lock(&self.engine).load_older(&account, folder);
+        for f in self.within(place)?.into_iter().filter(|f| f.more) {
+            lock(&self.engine).load_older(&f.account, f.id);
         }
         Ok(())
     }
@@ -706,21 +718,14 @@ impl Satchel {
 }
 
 impl Satchel {
-    /// The folders a place covers, as `(account, id)`: all, or those with older mail to fetch.
-    fn within(&self, place: Place, with_more: bool) -> Result<Vec<(String, i64)>> {
+    /// The folders a place covers.
+    fn within(&self, place: Place) -> Result<Vec<satchel_core::store::Folder>> {
         let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
         let (store, view) = (lock(&self.store), View::from(place));
         let mut found = Vec::new();
         for account in accounts {
             let folders = store.folders(&account)?;
-            let wanted =
-                |f: &&satchel_core::store::Folder| view.includes(f) && (f.more || !with_more);
-            found.extend(
-                folders
-                    .iter()
-                    .filter(wanted)
-                    .map(|f| (f.account.clone(), f.id)),
-            );
+            found.extend(folders.into_iter().filter(|f| view.includes(f)));
         }
         Ok(found)
     }
@@ -766,6 +771,7 @@ fn tell(listener: &dyn Listener, event: Event) {
                 engine::Status::SignInNeeded => Status::SignInNeeded,
             },
         ),
+        Event::Loading { folder, left, .. } => listener.loading(folder, left as u32),
         Event::Problem(message) => listener.problem(message),
         Event::NewMail(mail) => listener.new_mail(
             mail.into_iter()
@@ -792,6 +798,7 @@ mod tests {
     impl Listener for App {
         fn changed(&self, _: String) {}
         fn status(&self, _: String, _: Status) {}
+        fn loading(&self, _: i64, _: u32) {}
         fn new_mail(&self, _: Vec<Arrival>) {}
         fn problem(&self, _: String) {}
     }

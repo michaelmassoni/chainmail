@@ -23,6 +23,9 @@ class SatchelApp : Application(), Listener {
     val failure = MutableStateFlow<String?>(null)
     val statuses = MutableStateFlow(emptyMap<String, Status>())
 
+    /** How many messages are left to download into each folder. */
+    val leftToGo = MutableStateFlow(emptyMap<Long, UInt>())
+
     /** Goes up whenever there may be something new to show. */
     val changes = MutableStateFlow(0)
     lateinit var journal: Journal
@@ -92,6 +95,8 @@ class SatchelApp : Application(), Listener {
     }
 
     private fun tag(account: String, thread: String) = "$account $thread"
+
+    override fun loading(folder: Long, left: UInt) = leftToGo.update { it + (folder to left) }
 
     override fun status(account: String, status: Status) {
         val before = statuses.value[account]

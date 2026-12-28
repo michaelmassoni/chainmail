@@ -154,7 +154,7 @@ async fn run(imap: &mut Imap<TcpStream>, store: &Mutex<Store>, at_least: usize) 
     sync::folders(imap, store, ANN).await.unwrap();
     let list = store.lock().unwrap().folders(ANN).unwrap();
     for f in list {
-        sync::folder(imap, store, ANN, f.id, &f.name, &options, || ())
+        sync::folder(imap, store, ANN, f.id, &f.name, &options, |_| (), || false)
             .await
             .unwrap();
     }
@@ -331,14 +331,25 @@ async fn a_dropped_connection_loses_nothing() {
     let task = {
         let (store, inbox) = (store.clone(), inbox.clone());
         tokio::spawn(async move {
-            let _ = sync::folder(&mut imap, &store, ANN, inbox.id, "INBOX", &options, || {
-                let _ = tx.send(());
-            })
+            let _ = sync::folder(
+                &mut imap,
+                &store,
+                ANN,
+                inbox.id,
+                "INBOX",
+                &options,
+                |_| {
+                    let _ = tx.send(());
+                },
+                || false,
+            )
             .await;
         })
     };
-    rx.recv().await;
-    rx.recv().await;
+    // Until the first messages are here.
+    for _ in 0..3 {
+        rx.recv().await;
+    }
     task.abort();
     let _ = task.await;
     let mut imap = server.connect().await;
@@ -890,7 +901,8 @@ async fn a_longer_period_fetches_what_was_left_out() {
             inbox.id,
             &inbox.name,
             &options,
-            || (),
+            |_| (),
+            || false,
         )
         .await
         .unwrap()
@@ -905,7 +917,9 @@ async fn a_longer_period_fetches_what_was_left_out() {
         assert_eq!(s.state(inbox.id).unwrap().modseq, None);
     }
     let all = satchel_core::accounts::ALL_DAYS;
-    let since = sync(all).await.unwrap();
+    let sync::Outcome::Finished(Some(since)) = sync(all).await else {
+        panic!("it should have finished");
+    };
     assert_eq!(subjects(&store).len(), 5);
     // It's old mail, so it isn't announced as new.
     let new = store.lock().unwrap().arrived(inbox.id, since).unwrap();
@@ -950,4 +964,109 @@ async fn spam_round_trip(name: &str, existing: Option<&str>, folder: &str) {
     let folders = store.lock().unwrap().folders(ANN).unwrap();
     assert_eq!(folders.iter().filter(|f| f.role == Role::Junk).count(), 1);
     assert!(existing.is_none() || folders.iter().all(|f| f.name != "Spam"));
+}
+
+#[test]
+fn the_folder_you_open_comes_before_a_long_download() {
+    let server = Server::start("queue");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let mut other = server.connect().await;
+        for n in 1..=190 {
+            other.append("INBOX", &mail(n, None)).await.unwrap();
+        }
+        other.command("CREATE Work").await.unwrap();
+        for n in 1001..=1230 {
+            other.append("Work", &mail(n, None)).await.unwrap();
+        }
+    });
+    let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
+    let store = Store::open(&paths.database()).unwrap();
+    // As on the phone, where the folders are known before their mail is.
+    let list = [
+        ("INBOX".to_owned(), "Inbox".to_owned(), Role::Inbox),
+        ("Work".to_owned(), "Work".to_owned(), Role::Other),
+    ];
+    Store::open(&paths.database())
+        .unwrap()
+        .set_folders(ANN, &list)
+        .unwrap();
+    let find = |name: &str| {
+        let folders = store.folders(ANN).unwrap();
+        folders.into_iter().find(|f| f.name == name).unwrap()
+    };
+    let (inbox, work) = (find("INBOX").id, find("Work").id);
+    assert!(find("Work").pending && !find("Work").more);
+
+    let (mut engine, mut events) = Engine::new(paths.clone()).unwrap();
+    // Without a period everything would count as recent, and nothing be left on the server.
+    engine = engine.with_days(-2);
+    let nowhere = satchel_core::accounts::Server {
+        host: String::new(),
+        port: 0,
+        security: Security::Tls,
+    };
+    let account = Account {
+        address: ANN.into(),
+        login: Login::Password {
+            username: ANN.into(),
+            imap: nowhere.clone(),
+            smtp: nowhere,
+        },
+        settings: Default::default(),
+    };
+    let port = server.port;
+    engine.start_with(
+        account,
+        move || async move {
+            let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+            Imap::login(stream, ANN, &Secret::new("secret")).await
+        },
+        || async { Err(Error::Disconnected) },
+    );
+    // Notes the order in which folders make progress, opening Work once the inbox has begun.
+    let mut order: Vec<(i64, usize)> = Vec::new();
+    let mut follow = |engine: &Engine, until: &dyn Fn() -> bool, opens: bool| {
+        let mut opened = !opens;
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !until() {
+            assert!(
+                std::time::Instant::now() < end,
+                "{order:?}\n{}",
+                server.log()
+            );
+            while let Ok(event) = events.try_recv() {
+                if let Event::Loading { folder, left, .. } = event {
+                    order.push((folder, left));
+                    if !opened {
+                        engine.open_folder(ANN, work);
+                        opened = true;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        while let Ok(event) = events.try_recv() {
+            if let Event::Loading { folder, left, .. } = event {
+                order.push((folder, left));
+            }
+        }
+        std::mem::take(&mut order)
+    };
+    let both = || !find("INBOX").pending && !find("Work").pending;
+    let order = follow(&engine, &both, true);
+    let ends = |id| order.iter().position(|(f, left)| *f == id && *left == 0);
+    assert!(order.first().unwrap().0 == inbox);
+    assert!(ends(work) < ends(inbox), "{order:?}");
+    assert_eq!(store.threads(View::Folder(inbox)).unwrap().len(), 190);
+    assert_eq!(store.threads(View::Folder(work)).unwrap().len(), 200);
+    assert!(find("Work").more);
+    assert_eq!(find("Work").missing, 30);
+
+    // Asking for older mail counts as loading until it has come.
+    engine.load_older(ANN, work);
+    assert!(find("Work").pending);
+    follow(&engine, &|| !find("Work").pending, false);
+    assert_eq!(store.threads(View::Folder(work)).unwrap().len(), 230);
+    assert!(!find("Work").more && find("Work").missing == 0);
 }

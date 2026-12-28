@@ -488,6 +488,8 @@ mod tests {
             },
             unread,
             more: false,
+            missing: 0,
+            pending: false,
         };
         let accounts = |unread| {
             vec![

@@ -139,6 +139,7 @@ pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<R
             let Some(this) = weak.upgrade() else { return };
             match event {
                 Event::Changed(_) => this.refresh_soon(),
+                Event::Loading { .. } => {}
                 Event::Problem(why) => {
                     this.say(&why);
                     this.refresh_soon();
@@ -604,7 +605,9 @@ impl App {
         self.allow_actions(current);
         self.list_stack
             .set_visible_child_name(if empty { "empty" } else { "list" });
-        self.show_empty(accounts.is_empty(), search.is_some());
+        let wanted = all.iter().filter(|f| f.pending && view.includes(f));
+        let waiting: Vec<&str> = wanted.map(|f| f.account.as_str()).collect();
+        self.show_empty(accounts.is_empty(), search.is_some(), &waiting);
 
         let open = self.open.borrow().clone();
         if let Some((account, thread)) = open {
@@ -623,13 +626,30 @@ impl App {
         self.sidebar.set(shown, view);
     }
 
-    fn show_empty(&self, no_accounts: bool, searching: bool) {
+    /// `waiting` has the accounts whose mail here hasn't been downloaded yet.
+    fn show_empty(&self, no_accounts: bool, searching: bool, waiting: &[&str]) {
         self.empty.set_icon_name(Some(if searching {
             "satchel-search-symbolic"
         } else {
             "satchel-inbox-symbolic"
         }));
-        if !no_accounts {
+        if !no_accounts && !searching && !self.demo && !waiting.is_empty() {
+            let status = self.status.borrow();
+            let stuck = |id: &&str| {
+                let status = status.get(*id);
+                matches!(status, Some(Status::Offline(_) | Status::SignInNeeded))
+            };
+            // The banner says why.
+            let stuck = waiting.iter().all(stuck);
+            let title = if stuck {
+                "Not Downloaded Yet"
+            } else {
+                "Loading Messages"
+            };
+            self.empty.set_title(title);
+            let spinner = adw::Spinner::builder().height_request(32).build();
+            self.empty.set_child((!stuck).then_some(&spinner));
+        } else if !no_accounts {
             self.empty.set_title(if searching {
                 "No Results"
             } else {
@@ -719,7 +739,7 @@ impl App {
             return;
         }
         for (_, folders) in self.folders() {
-            for f in folders.iter().filter(|f| f.more) {
+            for f in folders.iter().filter(|f| f.more && !f.pending) {
                 if self.view.get().includes(f) {
                     self.engine.borrow().load_older(&f.account, f.id);
                 }

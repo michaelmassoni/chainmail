@@ -23,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -31,6 +32,7 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -57,6 +59,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -67,6 +70,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import uniffi.satchel_ffi.Conversation
 import uniffi.satchel_ffi.Kind
+import uniffi.satchel_ffi.Listing
 import uniffi.satchel_ffi.Place
 import uniffi.satchel_ffi.Status
 import uniffi.satchel_ffi.allowed
@@ -104,6 +108,7 @@ fun MailList(model: Model) {
         ) { inside ->
             Column(Modifier.padding(top = inside.calculateTopPadding()).fillMaxSize()) {
                 Trouble(model)
+                Coming(model)
                 Permissions(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 PullToRefreshBox(model.refreshing, model::refresh, Modifier.weight(1f)) {
                     Conversations(model, inside.calculateBottomPadding())
@@ -174,16 +179,60 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
             }
         }
         item(key = "end") {
-            Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
-                if (listing.more) {
-                    CircularProgressIndicator(Modifier.size(24.dp))
-                } else if (listing.conversations.isEmpty()) {
-                    Text("No messages", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            val whole = if (listing.conversations.isEmpty()) Modifier.fillParentMaxHeight() else Modifier
+            End(model, listing, whole)
         }
     }
 }
+
+/** Says what the list doesn't show: mail on its way, or left on the server. */
+@Composable
+private fun End(model: Model, listing: Listing, modifier: Modifier) {
+    val left by model.app.leftToGo.collectAsState()
+    val statuses by model.app.statuses.collectAsState()
+    val empty = listing.conversations.isEmpty()
+    val stuck = listing.pending.map { statuses[it.account] }
+    Column(
+        modifier.fillMaxWidth().padding(24.dp),
+        Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        Alignment.CenterHorizontally,
+    ) {
+        when {
+            listing.more -> CircularProgressIndicator(Modifier.size(24.dp))
+            stuck.isNotEmpty() && stuck.all { it is Status.SignInNeeded } ->
+                Note("Sign in again to load these messages from the server")
+            stuck.isNotEmpty() && stuck.all { it is Status.Offline || it is Status.SignInNeeded } -> {
+                Note("There may be messages on the server. They'll load when it can be reached.")
+                TextButton(onClick = model::refresh) { Text("Try again") }
+            }
+            listing.pending.isNotEmpty() -> {
+                CircularProgressIndicator(Modifier.size(28.dp))
+                val count = listing.pending.sumOf { left[it.id] ?: 0u }
+                Note(
+                    when {
+                        count > 0u -> "Loading messages, $count to go"
+                        empty -> "Loading messages from the server"
+                        else -> "Loading older messages"
+                    },
+                )
+            }
+            listing.missing > 0u -> {
+                val n = listing.missing
+                Note(if (n == 1u) "1 more on the server" else "$n more on the server")
+                TextButton(onClick = model::more) { Text("Load more") }
+            }
+            empty -> Note("No messages")
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String) = Text(
+    text,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    style = MaterialTheme.typography.bodyMedium,
+    textAlign = TextAlign.Center,
+)
 
 @Composable
 private fun ConversationRow(
@@ -269,6 +318,17 @@ fun shortDate(seconds: Long): String {
         }
         val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
         then.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
+}
+
+/** A thin line while mail is still coming, since the end of the list may be far away. */
+@Composable
+private fun Coming(model: Model) {
+    val listing = model.listing ?: return
+    val statuses by model.app.statuses.collectAsState()
+    val coming = listing.pending.any { statuses[it.account] is Status.Syncing }
+    if (coming && listing.conversations.isNotEmpty()) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 

@@ -16,7 +16,8 @@ use crate::imap::{Imap, Place, Stream};
 use crate::keyring::{self, Kind};
 use crate::outbox::Outbox;
 use crate::smtp::{self, Mailer};
-use crate::store::{Arrival, Filter, Role, Store};
+use crate::store::{Arrival, Filter, Folder, Role, Store};
+use crate::sync::Outcome;
 use crate::{Error, Result, Secret, actions, sync};
 
 const CHECK_EVERY: Duration = Duration::from_secs(120);
@@ -29,6 +30,12 @@ pub enum Event {
     /// The store has something new for this account.
     Changed(String),
     Status(String, Status),
+    /// How many messages are left to download into one of the account's folders.
+    Loading {
+        account: String,
+        folder: i64,
+        left: usize,
+    },
     /// The server refused something the user did, and it has been put back.
     Problem(String),
     /// A message has gone, for this account.
@@ -52,7 +59,6 @@ pub enum Status {
 enum Command {
     Refresh,
     Open(i64),
-    Older(i64),
 }
 
 struct Worker {
@@ -173,6 +179,7 @@ impl Engine {
             store: self.store.clone(),
             events: self.events.clone(),
             open: Vec::new(),
+            again: false,
             days: self.days.clone(),
         };
         let task = self.runtime.spawn(worker.run(receiver));
@@ -329,7 +336,13 @@ impl Engine {
     }
 
     pub fn load_older(&self, account: &str, folder: i64) {
-        self.send(account, Command::Older(folder));
+        // A failure here just means nothing happens; the next try asks again.
+        let store = sync::lock(&self.store);
+        if store.state(folder).is_ok_and(|s| s.exists.is_some()) {
+            let _ = store.want_older(folder, OLDER);
+        }
+        drop(store);
+        self.send(account, Command::Open(folder));
     }
 
     fn send(&self, account: &str, command: Command) {
@@ -431,6 +444,8 @@ struct Connection<C> {
     events: UnboundedSender<Event>,
     /// Folders the user has looked at, which are kept fresh along with the inbox and sent mail.
     open: Vec<i64>,
+    /// A refresh was asked for during a sync, so another has to follow.
+    again: bool,
     days: Arc<AtomicI64>,
 }
 
@@ -445,7 +460,11 @@ where
         let mut failures = 0;
         loop {
             self.report(Status::Syncing);
-            let wait = match self.sync(&mut imap).await {
+            let wait = match self.sync(&mut imap, &mut commands).await {
+                Ok(()) if std::mem::take(&mut self.again) => {
+                    failures = 0;
+                    Duration::ZERO
+                }
                 Ok(()) => {
                     failures = 0;
                     self.report(Status::UpToDate);
@@ -521,64 +540,99 @@ where
     }
 
     fn accept(&mut self, command: Command) {
-        let folder = match command {
-            Command::Refresh => return,
-            Command::Open(folder) => folder,
-            Command::Older(folder) => {
-                // A failure here just means the button does nothing; the next click tries again.
-                let _ = sync::lock(&self.store).want_older(folder, OLDER);
-                folder
-            }
+        let Command::Open(folder) = command else {
+            return;
         };
         self.open.retain(|f| *f != folder);
         self.open.insert(0, folder);
         self.open.truncate(5);
     }
 
-    async fn sync(&self, connection: &mut Option<Imap<S>>) -> Result<()> {
+    async fn sync(
+        &mut self,
+        connection: &mut Option<Imap<S>>,
+        commands: &mut UnboundedReceiver<Command>,
+    ) -> Result<()> {
         // A server may have closed an idle connection; that deserves one quiet retry.
         if let Some(imap) = connection {
-            match self.sync_all(imap).await {
+            match self.sync_all(imap, commands).await {
                 Err(Error::Network(_) | Error::Disconnected | Error::Imap(_)) => {}
                 done => return done,
             }
         }
         *connection = None;
         let imap = connection.insert((self.connect)().await?);
-        self.sync_all(imap).await
+        self.sync_all(imap, commands).await
     }
 
-    async fn sync_all(&self, imap: &mut Imap<S>) -> Result<()> {
+    /// Where a folder comes in line, or nothing if it isn't kept fresh.
+    fn rank(&self, folder: &Folder) -> Option<usize> {
+        let opened = self.open.iter().position(|f| *f == folder.id);
+        match (opened, folder.role) {
+            // What the user is looking at comes first, then the inbox, then sent mail.
+            (Some(0), _) => Some(0),
+            (_, Role::Inbox) => Some(1),
+            (Some(n), _) => Some(1 + n),
+            (_, Role::Sent) => Some(10),
+            _ => None,
+        }
+    }
+
+    async fn sync_all(
+        &mut self,
+        imap: &mut Imap<S>,
+        commands: &mut UnboundedReceiver<Command>,
+    ) -> Result<()> {
         self.act(imap).await?;
         // Every time, so folders made or renamed elsewhere show up.
         sync::folders(imap, &self.store, &self.id).await?;
         self.changed();
-        let mut folders = sync::lock(&self.store).folders(&self.id)?;
-        let rank = |id: i64, role: Role| match (self.open.iter().position(|f| *f == id), role) {
-            // What the user is looking at comes first, then the inbox, then sent mail.
-            (Some(0), _) => 0,
-            (_, Role::Inbox) => 1,
-            (Some(n), _) => 1 + n,
-            (_, Role::Sent) => 10,
-            _ => usize::MAX,
-        };
-        folders.retain(|f| rank(f.id, f.role) != usize::MAX);
-        folders.sort_by_key(|f| rank(f.id, f.role));
-        for folder in folders {
+        let folders = sync::lock(&self.store).folders(&self.id)?;
+        let mut done = Vec::new();
+        loop {
+            // A folder that's opened meanwhile mustn't wait for all the others.
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    Command::Refresh => self.again = true,
+                    Command::Open(id) => done.retain(|d| *d != id),
+                }
+                self.accept(command);
+            }
+            let waiting = folders.iter().filter(|f| !done.contains(&f.id));
+            let next = waiting
+                .filter_map(|f| Some((self.rank(f)?, f)))
+                .min_by_key(|(rank, _)| *rank);
+            let Some((_, folder)) = next else {
+                break;
+            };
             let days = self.days.load(Ordering::SeqCst);
             let options = sync::Options::new(self.google, days);
             // A first download can take minutes, and your changes shouldn't wait for all of it.
             self.act(imap).await?;
-            let since = sync::folder(
+            let outcome = sync::folder(
                 imap,
                 &self.store,
                 &self.id,
                 folder.id,
                 &folder.name,
                 &options,
-                || self.changed(),
+                |left| {
+                    if let Some(left) = left {
+                        let _ = self.events.send(Event::Loading {
+                            account: self.id.clone(),
+                            folder: folder.id,
+                            left,
+                        });
+                    }
+                    self.changed();
+                },
+                || !commands.is_empty(),
             )
             .await?;
+            let Outcome::Finished(since) = outcome else {
+                continue;
+            };
+            done.push(folder.id);
             if self.days.load(Ordering::SeqCst) > days {
                 // More was asked for meanwhile, so this folder isn't finished after all.
                 sync::lock(&self.store).recheck()?;

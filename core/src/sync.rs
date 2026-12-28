@@ -41,10 +41,20 @@ pub async fn folders<S: Stream>(
     lock(store).set_folders(account, &list)
 }
 
-/// Syncs one folder. `changed` is called whenever there is something new to show.
-/// If the connection drops part-way, what has arrived is kept and the next sync carries on.
-///
-/// Returns the UID from which everything has arrived since the last sync, unless this is the first.
+/// How a folder's sync ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Has the UID from which everything has arrived since the last sync, unless this is the first.
+    Finished(Option<u32>),
+    /// Asked to stop part-way.
+    Paused,
+}
+
+/// Syncs one folder. `changed` is called whenever there is something new to show, with how many
+/// messages are left to download if that's known. `pause` is asked now and then whether something
+/// else should come first.
+/// If it's paused or the connection drops, what has arrived is kept and the next sync carries on.
+#[allow(clippy::too_many_arguments)]
 pub async fn folder<S: Stream>(
     imap: &mut Imap<S>,
     store: &Mutex<Store>,
@@ -52,12 +62,13 @@ pub async fn folder<S: Stream>(
     folder: i64,
     name: &str,
     options: &Options,
-    mut changed: impl FnMut(),
-) -> Result<Option<u32>> {
-    let (before, now) = open(imap, store, folder, name).await?;
+    mut changed: impl FnMut(Option<usize>),
+    pause: impl Fn() -> bool,
+) -> Result<Outcome> {
+    let (before, mut now) = open(imap, store, folder, name).await?;
     // Without a modseq, flag changes can't be noticed this way.
     if now.modseq.is_some() && now == before {
-        return Ok(None);
+        return Ok(Outcome::Finished(None));
     }
 
     let all = imap.uid_search("ALL").await?;
@@ -65,7 +76,8 @@ pub async fn folder<S: Stream>(
     let recent = imap
         .uid_search(&format!("SINCE {}", since.format("%d-%b-%Y")))
         .await?;
-    let keep = options.at_least + lock(store).extra(folder)?;
+    let extra = lock(store).extra(folder)?;
+    let keep = options.at_least + extra;
     let mut wanted: BTreeSet<u32> = all.iter().rev().take(keep).copied().collect();
     wanted.extend(recent);
     let on_server: BTreeSet<u32> = all.into_iter().collect();
@@ -74,7 +86,7 @@ pub async fn folder<S: Stream>(
     let gone: BTreeSet<u32> = local.difference(&on_server).copied().collect();
     if !gone.is_empty() {
         lock(store).remove(account, folder, &gone)?;
-        changed();
+        changed(None);
     }
 
     let kept: Vec<u32> = local.intersection(&on_server).copied().collect();
@@ -87,8 +99,8 @@ pub async fn folder<S: Stream>(
         .rev()
         .copied()
         .collect();
-    changed();
-    download(
+    changed(None);
+    let finished = download(
         imap,
         store,
         account,
@@ -96,14 +108,22 @@ pub async fn folder<S: Stream>(
         options.gmail,
         new,
         &mut changed,
+        &pause,
     )
     .await?;
+    if !finished {
+        return Ok(Outcome::Paused);
+    }
 
     let mut store = lock(store);
     let more = on_server.len() > store.uids(folder)?.len();
+    if store.extra(folder)? > extra {
+        // Older mail was asked for meanwhile, so it isn't finished after all.
+        now.exists = None;
+    }
     store.set_state(folder, now, more)?;
     store.tidy(account)?;
-    Ok(before.uid_next)
+    Ok(Outcome::Finished(before.uid_next))
 }
 
 /// Opens a folder on the server, noticing if it has been replaced by another of the same name.
@@ -126,7 +146,8 @@ async fn open<S: Stream>(
     Ok((before, now))
 }
 
-/// Fetches messages into the store, in the order given.
+/// Fetches messages into the store, in the order given. False if it was paused.
+#[allow(clippy::too_many_arguments)]
 async fn download<S: Stream>(
     imap: &mut Imap<S>,
     store: &Mutex<Store>,
@@ -134,12 +155,14 @@ async fn download<S: Stream>(
     folder: i64,
     gmail: bool,
     mut new: Vec<u32>,
-    changed: &mut impl FnMut(),
-) -> Result<()> {
+    changed: &mut impl FnMut(Option<usize>),
+    pause: &impl Fn() -> bool,
+) -> Result<bool> {
     if gmail {
         new = link_known(imap, store, account, folder, new).await?;
-        changed();
     }
+    let mut left = new.len();
+    changed(Some(left));
     for batch in new.chunks(25) {
         let mut problem = None;
         imap.uid_fetch(&uid_set(batch), &items(gmail, true), |m| {
@@ -151,9 +174,14 @@ async fn download<S: Stream>(
         if let Some(e) = problem {
             return Err(e);
         }
-        changed();
+        left -= batch.len();
+        changed(Some(left));
+        // At least one batch each time, so it always gets there in the end.
+        if left > 0 && pause() {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Has the server search the folders that the filter allows, and downloads the newest matches that
@@ -210,7 +238,19 @@ pub async fn search<S: Stream>(
         new.reverse();
         new.truncate(MOST);
         found += new.len();
-        download(imap, store, account, folder.id, gmail, new, &mut changed).await?;
+        let mut changed = |_| changed();
+        let never = || false;
+        download(
+            imap,
+            store,
+            account,
+            folder.id,
+            gmail,
+            new,
+            &mut changed,
+            &never,
+        )
+        .await?;
     }
     Ok(found)
 }

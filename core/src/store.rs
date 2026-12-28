@@ -212,6 +212,10 @@ pub struct Folder {
     pub unread: u32,
     /// There is older mail on the server that isn't stored here.
     pub more: bool,
+    /// And how much, as of the last sync.
+    pub missing: u32,
+    /// It hasn't been downloaded yet, or older mail has been asked for and hasn't all come.
+    pub pending: bool,
 }
 
 /// What the server last said about a folder. If it says the same again, nothing has changed.
@@ -485,7 +489,10 @@ impl Store {
             .prepare_cached(
                 "SELECT id, name, title, role, more,
                     (SELECT COUNT(*) FROM shown l JOIN messages m ON m.id = l.message
-                     WHERE l.folder = folders.id AND m.seen = 0)
+                     WHERE l.folder = folders.id AND m.seen = 0),
+                    MAX(0, IFNULL(exist, 0)
+                        - (SELECT COUNT(*) FROM locations WHERE folder = folders.id)),
+                    exist IS NULL
                  FROM folders WHERE account = ?1",
             )?
             .query_map([account], |r| {
@@ -498,6 +505,8 @@ impl Store {
                     role: Role::from_id(&r.get::<_, String>(3)?),
                     more: r.get(4)?,
                     unread: r.get(5)?,
+                    missing: r.get(6)?,
+                    pending: r.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
