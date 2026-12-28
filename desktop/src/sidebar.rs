@@ -26,8 +26,8 @@ pub enum Choice {
 type Toggled = Rc<dyn Fn(&[String])>;
 /// The account that was right-clicked, and the folder if it was one.
 type Clicked = (String, Option<i64>);
-/// Everything that's listed: accounts, how many unsent messages, and whether to combine folders.
-type Shown = (Vec<(String, Vec<Folder>)>, u32, bool);
+/// Everything that's listed: accounts, how many unsent messages, and which folders to combine.
+type Shown = (Vec<(String, Vec<Folder>)>, u32, Vec<Role>);
 
 struct Line {
     row: gtk::ListBoxRow,
@@ -178,26 +178,28 @@ impl Sidebar {
             .filter(|f| f.role == Role::Inbox)
             .map(|f| f.unread)
             .sum();
-        let mut lines = vec![line(
-            row("satchel-inbox-symbolic", "All Inboxes", 0),
-            Some(View::All(Role::Inbox)),
-            "",
-            0,
-            unread,
-        )];
-        if *combined {
+        let mut lines = Vec::new();
+        for (role, title) in COMBINED {
+            let exists =
+                |(_, folders): &(String, Vec<Folder>)| folders.iter().any(|f| f.role == role);
+            // The inbox is there even before the first sync.
+            if combined.contains(&role) && (role == Role::Inbox || accounts.iter().any(exists)) {
+                let inbox = role == Role::Inbox;
+                let under_inbox = !inbox && combined.contains(&Role::Inbox);
+                lines.push(line(
+                    row(icon(role), title, 0),
+                    Some(View::All(role)),
+                    "",
+                    under_inbox.into(),
+                    if inbox { unread } else { 0 },
+                ));
+            }
+        }
+        if lines.len() > 1 && combined.contains(&Role::Inbox) {
             let key = "combined".to_owned();
             let all = &mut lines[0];
             content(&all.row).append(&self.toggle_button(&all.arrow, &key));
             all.key = Some(key);
-            for (role, title) in COMBINED {
-                let exists =
-                    |(_, folders): &(String, Vec<Folder>)| folders.iter().any(|f| f.role == role);
-                if accounts.iter().any(exists) {
-                    let row = row(icon(role), title, 0);
-                    lines.push(line(row, Some(View::All(role)), "", 1, 0));
-                }
-            }
         }
         if *unsent > 0 {
             let row = row("satchel-sent-symbolic", "Unsent", 0);
@@ -280,7 +282,8 @@ impl Sidebar {
     }
 }
 
-const COMBINED: [(Role, &str); 5] = [
+pub const COMBINED: [(Role, &str); 6] = [
+    (Role::Inbox, "All Inboxes"),
     (Role::Drafts, "All Drafts"),
     (Role::Sent, "All Sent"),
     (Role::Archive, "All Archive"),
@@ -295,7 +298,7 @@ pub fn title(view: View) -> &'static str {
         View::All(role) => COMBINED
             .iter()
             .find(|(r, _)| *r == role)
-            .map_or("All Inboxes", |(_, title)| title),
+            .map_or("", |(_, title)| title),
         View::Folder(_) => "",
     }
 }
@@ -500,7 +503,7 @@ mod tests {
                 ("bob".to_owned(), vec![folder(5, "bob", "Inbox", 0, 2)]),
             ]
         };
-        let accounts = |unread| (accounts(unread), 0, false);
+        let accounts = |unread| (accounts(unread), 0, vec![Role::Inbox]);
         let saved: Rc<RefCell<Vec<String>>> = Rc::default();
         let save = saved.clone();
         let dropped: Rc<RefCell<Vec<(Dragged, i64)>>> = Rc::default();
@@ -576,7 +579,10 @@ mod tests {
             role: Role::Sent,
             ..folder(9, "bob", "Sent", 0, 0)
         });
-        sidebar.set((list, 2, true), View::All(Role::Sent));
+        sidebar.set(
+            (list.clone(), 2, vec![Role::Inbox, Role::Sent, Role::Trash]),
+            View::All(Role::Sent),
+        );
         let views: Vec<_> = sidebar.state.borrow().lines[..4]
             .iter()
             .map(|l| l.view)
@@ -587,5 +593,10 @@ mod tests {
             [Some(View::All(Role::Inbox)), sent, Some(View::Unsent)]
         );
         assert_eq!(sidebar.list.selected_row().unwrap().index(), 1);
+        // Any of them can be left out, All Inboxes too.
+        sidebar.set((list, 0, vec![Role::Sent]), View::All(Role::Sent));
+        let lines = &sidebar.state.borrow().lines;
+        assert_eq!((lines[0].view, lines[1].view), (sent, None));
+        assert!(lines[0].row.get_visible());
     }
 }

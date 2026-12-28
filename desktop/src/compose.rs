@@ -121,7 +121,6 @@ impl Composer {
 
         let more = gtk::Button::builder()
             .label("Cc/Bcc")
-            .css_classes(["flat", "caption"])
             .valign(gtk::Align::Center)
             .build();
         let to_row = field("To", &to);

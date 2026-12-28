@@ -64,3 +64,7 @@
 - **Suggestions** come from downloaded mail, people you've written to first. No address book.
 - **Renaming** is only for your own folders. The mail on this computer is kept, not downloaded again.
 - **Dragging** a conversation works within its own account, and not to Drafts or Sent.
+- **Combined folders** are chosen one by one: All Inboxes and All Sent to start with. They appear
+  once there are two accounts, since with one they'd only repeat its folders.
+- **Reply address:** To and Cc decide first. What the mail server noted (`Delivered-To` and others)
+  only matters for blind copies, because with a catch-all it can name the mailbox instead.

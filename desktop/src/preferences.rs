@@ -8,6 +8,7 @@ use gtk::glib;
 use satchel_core::accounts::{Account, Login, Settings};
 
 use crate::setup;
+use crate::sidebar::{COMBINED, icon};
 use crate::window::App;
 
 /// Opens at the accounts page if `accounts` is set.
@@ -37,18 +38,21 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
         .title("General")
         .icon_name("preferences-system-symbolic")
         .build();
-    let folders = adw::PreferencesGroup::builder().title("Folders").build();
-    let combined = adw::SwitchRow::builder()
+    let folders = adw::PreferencesGroup::builder()
         .title("Combined Folders")
-        .subtitle("Show All Sent, All Archive and others, as well as All Inboxes")
-        .active(app.preferences.borrow().combined)
+        .description("One list for all your accounts. Shown once you have more than one.")
         .build();
-    let app_ = app.clone();
-    combined.connect_active_notify(move |row| {
-        let on = row.is_active();
-        app_.change_preferences(|p| p.combined = on);
-    });
-    folders.add(&combined);
+    for (role, title) in COMBINED {
+        let on = app.preferences.borrow().combined_folders.contains(&role);
+        let row = adw::SwitchRow::builder().title(title).active(on).build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon(role)));
+        let app = app.clone();
+        row.connect_active_notify(move |row| {
+            let on = row.is_active();
+            app.change_preferences(|p| p.combine(role, on));
+        });
+        folders.add(&row);
+    }
     page.add(&folders);
 
     let images = adw::PreferencesGroup::builder()

@@ -258,20 +258,27 @@ fn is_mine(account: &Account, address: &str) -> bool {
 /// The address a message was sent to, if the account can send from it; otherwise the account's.
 /// With a catch-all domain this is how a reply comes from the address the other person knows.
 fn sent_to(account: &Account, raw: &[u8]) -> String {
-    let mut candidates: Vec<String> = recipients_of(raw).into_iter().map(|(_, a)| a).collect();
-    // Blind copies and mailing lists only show up in what the mail server noted.
-    for name in ["Delivered-To", "X-Original-To", "Envelope-To"] {
-        candidates.extend(header(raw, name).map(|v| v.trim().trim_matches(['<', '>']).to_owned()));
-    }
-    if candidates
-        .iter()
-        .any(|a| a.eq_ignore_ascii_case(&account.address))
-    {
-        return account.address.clone();
-    }
-    candidates
-        .into_iter()
-        .find(|a| is_mine(account, a) && a.parse::<Address>().is_ok())
+    let mine = |list: Vec<String>| {
+        let mut list = list.into_iter();
+        let mut found = list.find(|a| is_mine(account, a) && a.parse::<Address>().is_ok())?;
+        // The main address comes first if it's among them.
+        if list.any(|a| a.eq_ignore_ascii_case(&account.address)) {
+            found = account.address.clone();
+        }
+        Some(found)
+    };
+    let written = recipients_of(raw).into_iter().map(|(_, a)| a).collect();
+    // Blind copies and mailing lists only show up in what the mail server noted. That comes
+    // second: with a catch-all it can name the mailbox instead of the address that was used.
+    let noted = || {
+        ["X-Original-To", "Envelope-To", "Delivered-To"]
+            .iter()
+            .filter_map(|name| header(raw, name))
+            .map(|v| v.trim().trim_matches(['<', '>']).to_owned())
+            .find(|a| is_mine(account, a) && !a.eq_ignore_ascii_case(&account.address))
+    };
+    mine(written)
+        .or_else(|| mine(noted().into_iter().collect()))
         .unwrap_or_else(|| account.address.clone())
 }
 
@@ -298,7 +305,12 @@ pub fn reply(account: &Account, raw: &[u8], everyone: bool, when: &str) -> Draft
     };
     let from = list(|m| people(m.from()));
     let original_to = list(|m| people(m.to()));
-    let mine = from.iter().any(|(_, a)| is_mine(account, a));
+    // From one of your addresses to another, you answer as the one it was sent to.
+    let to_self = !original_to.is_empty()
+        && original_to.iter().all(|(_, a)| {
+            is_mine(account, a) && !from.iter().any(|(_, f)| f.eq_ignore_ascii_case(a))
+        });
+    let mine = !to_self && from.iter().any(|(_, a)| is_mine(account, a));
     let mut to = list(|m| people(m.reply_to()));
     if mine {
         // Following up on your own message goes to the people it was for.
@@ -535,6 +547,25 @@ References: <1@example.com>\r\n\r\nHello\r\n> earlier\r\n";
             )
             .from,
             "ann@example.org"
+        );
+    }
+
+    #[test]
+    fn a_catch_all_mailbox_doesnt_hide_the_address_that_was_used() {
+        let from = |raw: &str| reply(&account(true), raw.as_bytes(), false, "").from;
+        let noted = "Delivered-To: ann@example.org\r\nEnvelope-To: ann@example.org\r\n";
+        let mail = "From: bob@example.com\r\nTo: testing@example.org\r\n\r\nx";
+        assert_eq!(from(&format!("{noted}{mail}")), "testing@example.org");
+        let hidden = "X-Original-To: testing@example.org\r\nFrom: bob@example.com\r\n\r\nx";
+        assert_eq!(from(&format!("{noted}{hidden}")), "testing@example.org");
+        let both = "From: bob@example.com\r\nTo: x@example.org, ann@example.org\r\n\r\nx";
+        assert_eq!(from(both), "ann@example.org");
+        // Trying it out by writing to yourself.
+        let own = "From: ann@example.org\r\nTo: testing@example.org\r\n\r\nx";
+        let d = reply(&account(true), own.as_bytes(), false, "");
+        assert_eq!(
+            (d.from.as_str(), d.to.as_str()),
+            ("testing@example.org", "ann@example.org")
         );
     }
 

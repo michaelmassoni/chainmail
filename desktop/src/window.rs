@@ -427,21 +427,27 @@ impl App {
         let folders = self.folders();
         let all: Vec<&Folder> = folders.iter().flat_map(|(_, f)| f).collect();
         let unsent = self.store.unsent().unwrap_or_default();
-        let combined = self.preferences.borrow().combined;
-        let current = match self.view.get() {
+        let accounts: Vec<String> = self.accounts.borrow().iter().map(Account::id).collect();
+        let combined = self.preferences.borrow().combined(accounts.len()).to_vec();
+        let find = |view| match view {
             View::Folder(id) => all.iter().find(|f| f.id == id).copied(),
             _ => None,
         };
         // What was shown may be gone: a folder deleted elsewhere, or the last draft sent.
         let gone = match self.view.get() {
-            View::Folder(_) => current.is_none(),
+            view @ View::Folder(_) => find(view).is_none(),
             View::Unsent => unsent.is_empty(),
-            View::All(role) => role != Role::Inbox && !combined,
+            View::All(role) => !combined.contains(&role),
         };
         if gone {
-            self.view.set(View::All(Role::Inbox));
+            let inbox = all.iter().find(|f| f.role == Role::Inbox);
+            self.view.set(match inbox {
+                Some(f) if !combined.contains(&Role::Inbox) => View::Folder(f.id),
+                _ => View::All(Role::Inbox),
+            });
         }
         let view = self.view.get();
+        let current = find(view);
         self.allow_actions(current);
         self.list_page
             .set_title(current.map_or(sidebar::title(view), |f| &f.title));
@@ -450,7 +456,6 @@ impl App {
             _ => current.map(|f| f.role),
         };
         let outgoing = matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent;
-        let accounts: Vec<String> = self.accounts.borrow().iter().map(Account::id).collect();
         let mark = current.is_none() && accounts.len() > 1;
         let threads = if view == View::Unsent {
             unsent.iter().map(unsent_row).collect()
@@ -695,7 +700,11 @@ fn debug_run(app: &Rc<App>, started: Instant) {
         Ok("new-folder") => app.new_folder(None, None),
         Ok("preferences") => preferences::open(app, false),
         Ok("accounts") => preferences::open(app, true),
-        Ok("combined") => app.change_preferences(|p| p.combined = true),
+        Ok("combined") => app.change_preferences(|p| {
+            for (role, _) in sidebar::COMBINED {
+                p.combine(role, true);
+            }
+        }),
         Ok("rename") | Ok("move-folder") => {
             let folders = app.folders();
             let own = folders.iter().flat_map(|(_, f)| f);

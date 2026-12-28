@@ -1,5 +1,6 @@
 //! The local copy of your mail, in SQLite. It can always be rebuilt from the servers.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -126,7 +127,8 @@ CREATE TABLE people (
 /// Separates the levels of a nested folder's path. No folder name can contain it.
 pub const LEVEL: &str = "\u{1f}";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     Inbox,
     Drafts,

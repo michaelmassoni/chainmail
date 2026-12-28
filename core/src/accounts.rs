@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::google::GoogleClient;
+use crate::store::Role;
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,16 +30,42 @@ pub struct Settings {
 }
 
 /// Choices that aren't about one account.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// Show All Sent, All Archive and so on, as well as All Inboxes.
-    pub combined: bool,
+    /// Which folders to also show as one list for every account, such as All Inboxes.
+    pub combined_folders: Vec<Role>,
     /// Who may load remote images without asking: addresses, or `@domain`.
     pub images_from: Vec<String>,
 }
 
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            combined_folders: vec![Role::Inbox, Role::Sent],
+            images_from: Vec::new(),
+        }
+    }
+}
+
 impl Preferences {
+    /// The combined folders to show. With one account they'd only repeat its own.
+    pub fn combined(&self, accounts: usize) -> &[Role] {
+        if accounts > 1 {
+            &self.combined_folders
+        } else {
+            &[]
+        }
+    }
+
+    pub fn combine(&mut self, role: Role, on: bool) {
+        self.combined_folders.retain(|r| *r != role);
+        if on {
+            self.combined_folders.push(role);
+            self.combined_folders.sort();
+        }
+    }
+
     pub fn loads_images(&self, address: &str) -> bool {
         let address = address.to_lowercase();
         let Some((_, domain)) = address.rsplit_once('@') else {
@@ -288,6 +315,21 @@ mod tests {
             Settings::default()
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn combined_folders_are_chosen_one_by_one() {
+        // As saved when it was all or nothing.
+        let old = r#"{"combined":true,"images_from":["@shop.example"]}"#;
+        let mut p: Preferences = serde_json::from_str(old).unwrap();
+        assert_eq!(p.images_from, ["@shop.example"]);
+        assert_eq!(p.combined(2), [Role::Inbox, Role::Sent]);
+        assert!(p.combined(1).is_empty());
+        p.combine(Role::Trash, true);
+        p.combine(Role::Inbox, false);
+        let saved = serde_json::to_string(&p).unwrap();
+        let p: Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(p.combined(2), [Role::Sent, Role::Trash]);
     }
 
     #[test]
