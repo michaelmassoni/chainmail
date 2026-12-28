@@ -1,8 +1,13 @@
 # Satchel
 
-A minimal native email app: Rust core, GTK4 + libadwaita desktop app. App ID
-`io.github.michaelmassoni.Satchel`, binary `satchel`. Read `docs/decisions.md` before changing
-behaviour, and `docs/development.md` for commands.
+A minimal native email app for Linux (Rust core, GTK4 + libadwaita) and Android (Kotlin, Compose, on
+the same core). App ID `io.github.michaelmassoni.Satchel`, binary `satchel`.
+
+Read before working:
+- `docs/decisions.md`: why it behaves as it does. Read before changing behaviour, and add to it after
+- `docs/development.md`: where things are, commands, tests, releasing
+- `docs/android-testing.md`: the emulator and a pretend mail server
+- `docs/roadmap.md` and `docs/comparison.md`: what's left, and ranked ideas. None are agreed yet
 
 - **Scope:** email only. No calendar, address book, chat, RSS, filters, PGP or telemetry.
 - **`core/` owns all mail logic** and never imports GTK. `desktop/` only draws and calls it.
@@ -12,5 +17,6 @@ behaviour, and `docs/development.md` for commands.
 - **Never lose or double-send mail:** no permanent deletes, no automatic retry after a message
   may have been handed to the server.
 - **Before each commit:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, all inside `nix develop -c`.
+  `cargo test --workspace`, all inside `nix develop -c`. For `core/` or `ffi/`, the bridge's checks too
+  (`docs/development.md`, Android).
 - **Screenshots** run in headless weston (see `docs/development.md`), not on the user's desktop.

@@ -65,7 +65,8 @@
   Unsent for you to decide. Failures before that point (offline, for example) are retried.
 - **A resent message keeps its Message-ID** unless it was edited, so servers can spot a repeat.
 - **Send can be undone** for five seconds, like moving. Closing Satchel sends straight away.
-- **Drafts stay on this computer.** Saving them on the server too would leave copies to clean up.
+- **Drafts stay on the device they're written on.** Saving them on the server too would leave copies to
+  clean up. Other mail apps do sync them: see [comparison.md](comparison.md).
 - **Copies in Sent** are added by Satchel after checking the message isn't there already. Gmail
   adds its own.
 - **Any address at a domain** is a switch per account, off by default, because it's only right
@@ -139,13 +140,16 @@
   the time that's known.
 - **Searching on the phone** starts in the folder being looked at, All Inboxes included, and Everywhere is
   one tap away. The rest is as on the desktop.
-- **The archive swipe deletes in Spam**, where nothing gets archived. Elsewhere, a swipe that makes no
-  sense does nothing, so mail never goes somewhere unexpected.
+- **The archive swipe deletes in Spam**, where nothing gets archived.
 - **Notifications** show who it's from, the account, the subject and, opened out, the start of the
   message without quoted text. Android's own setting hides all that on the lock screen.
 - **Delete on a notification** has no Undo, because there's nowhere to show it. The mail is in Trash.
 - **A new folder can be made while moving mail**, which then goes into it. If the folder is made but
   can't be found yet, nothing is moved.
+- **Folders are changed by a long press** in the sidebar, and only your own ones, as on the desktop.
+- **Settings aren't shared between devices:** colours, combined folders, how far back to download, names
+  and signatures are set on each.
+- **When a server refuses a folder change,** its own sentence is shown, without the codes around it.
 - **An account's colour** goes by its position until one is picked, and is chosen on each device.
 - **Emptying spam asks first** on the phone, and can still be undone.
 - **Save all** puts attachments in Downloads, because Android doesn't let that folder be picked.

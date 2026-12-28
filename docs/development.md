@@ -10,6 +10,25 @@ Run everything inside the dev shell: `nix develop -c cargo ...`.
 | `ffi/` | `satchel-ffi`: the core for Kotlin, through UniFFI. A workspace of its own |
 | `android/` | the Android app (Kotlin, Compose) |
 
+## Where things are
+
+| To change | Look in |
+|---|---|
+| Local mail, search, the queue of changes, Undo | `core/src/store.rs`. The database's versions are in `SCHEMA`: add a step, never edit one |
+| Background work, one worker per account | `core/src/engine.rs` |
+| Downloading | `core/src/sync.rs` |
+| Telling the server about moves and marks | `core/src/actions.rs` |
+| Sending, and never twice | `core/src/outbox.rs` |
+| Reading and writing messages | `core/src/message.rs`, `core/src/compose.rs` |
+| Accounts, preferences, account colours | `core/src/accounts.rs` |
+| Desktop: list, message, sidebar, settings | `desktop/src/list.rs`, `reader.rs`, `sidebar.rs`, `preferences.rs` |
+| What Android can call | `ffi/src/lib.rs`, `search.rs`, `writing.rs`. The Kotlin side is generated in the build |
+| Android: what's on screen, and every action | `Model.kt` |
+| Android: list and sidebar, bars and search, message | `MailList.kt`, `Bars.kt`, `Reader.kt` |
+| Android: notifications, staying connected | `SatchelApp.kt`, `MailService.kt` |
+
+A feature for both apps goes in `core/` first, then `desktop/`, then `ffi/` and `android/`.
+
 ## Checking the window without opening one
 
 `SATCHEL_SCREENSHOT=out.png` saves the window and quits. `SATCHEL_EXIT_ON_READY=1` prints the
@@ -54,9 +73,30 @@ For quick measuring builds use `cargo build --profile perf`; the package takes m
 
 ## Android
 
+The bridge is a workspace of its own, so the main checks miss it. Before committing a change to `core/`
+or `ffi/`, also run:
+
+    cd ffi && nix develop ..#android -c sh -c 'cargo fmt --check &&
+      cargo clippy --all-targets -- -D warnings &&
+      cargo ndk -t arm64-v8a clippy -- -D warnings && cargo test'
+
+Rust comes from `rustup` there. `RUSTUP_HOME` and `CARGO_HOME` can point somewhere temporary to keep it
+out of your home folder. Trying the app without a phone is in [android-testing.md](android-testing.md).
+
     nix develop .#android -c sh -c 'cd android && gradle assembleRelease'   # debug key
     build-aux/release-android.sh --build                                    # release key
     build-aux/release-android.sh                                            # and publish
+
+### Releasing
+
+1. Raise `appVersion`, build with `--build`, and test that file.
+2. Check what's about to be pushed for private data: `nix run nixpkgs#gitleaks -- git --staged .`, and
+   look for real addresses and paths under `/home`. The repository is public.
+3. Commit, push `main`, then run the script without `--build`. It makes the GitHub release that
+   Obtainium installs from.
+4. Builds are reproducible, so the published file's `sha256sum` should equal the tested one's.
+
+The desktop app has no releases yet: it's installed from the flake, so pushing `main` is enough.
 
 Raise `appVersion` in `android/app/build.gradle.kts` for each release. The release key is in
 `~/.local/share/satchel-signing/`, outside the repository. **Losing it means installed apps can't be

@@ -1,24 +1,20 @@
 # Roadmap
 
-Done: sign-in, syncing, unified inbox, conversations, HTML mail, attachments, archive, delete, move,
-read marks, folders, instant new mail, writing, replying, sending from any address on a custom domain,
-formatted replies and forwards, search, running in the background, notifications, start at login, keyboard shortcuts,
-selecting several messages, marking spam, choosing how far back to download.
+Both apps do everything first planned (desktop 0.1.0, Android 0.8.0, 2026-12-29). What they do is in
+the [README](../README.md), and why in [decisions.md](decisions.md).
 
-## Next: everyday use
-- Fix what comes up while using it instead of Thunderbird
+## Now
+- Fix what comes up in everyday use
 
-## Android
-- Done: sign-in and background mail (works on a real phone)
-- Done: reading, with folders, conversations, HTML mail and attachments (being tried on a real phone)
-- Done: archive, delete, move, spam, with swipes and Undo (being tried on a real phone)
-- Done: writing, drafts, sharing into Satchel (being tried on a real phone)
-- Done: selecting several, search, emptying spam (being tried on a real phone)
-- Done: account colours, new folders, notifications with buttons (being tried on a real phone)
-- Done: combined folders, how far back to download, renaming and moving folders (being tried on a real phone)
+## Not yet tried by hand
+- Against real Gmail: creating, renaming and moving folders, and emptying older spam, from the phone
+- On the desktop: making a folder from the "Move to" menu
+- Either app with a screen reader. "Can't connect to a11y bus" in the terminal only means the desktop
+  has accessibility turned off
+
+## Ideas, none agreed yet
+Ranked in [comparison.md](comparison.md). Ask before starting one.
 
 ## Later, if publishing
-- Flatpak, Google verification
-- Try it with a screen reader. "Can't connect to a11y bus" in the terminal only means the desktop has
-  accessibility turned off
-- The name is free on Flathub and among Linux mail apps, as of 2026-12-28
+- Flatpak, and Google's verification, which needs a project other than the Personal one
+- The name was free on Flathub and among Linux mail apps on 2026-12-28

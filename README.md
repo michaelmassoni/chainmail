@@ -43,6 +43,8 @@ services and [one more step](docs/gmail-setup.md#android).
 ## Status
 
 Used day to day with Gmail and one IMAP host, with little testing beyond that. What comes next is in
-[docs/roadmap.md](docs/roadmap.md), and how to build it in [docs/development.md](docs/development.md).
+[docs/roadmap.md](docs/roadmap.md), how it compares with other mail apps in
+[docs/comparison.md](docs/comparison.md), and how to build it in
+[docs/development.md](docs/development.md).
 
 GPL-3.0-or-later.
