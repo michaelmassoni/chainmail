@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.satchel_ffi.Action
 import uniffi.satchel_ffi.Arrival
 import uniffi.satchel_ffi.Chosen
 import uniffi.satchel_ffi.Kind
@@ -190,8 +191,11 @@ class SatchelApp : Application(), Listener {
             whole.setSpan(StyleSpan(Typeface.BOLD), 0, subject.length, 0)
             if (m.opening.isNotEmpty()) whole.append("\n").append(m.opening)
             val read = Notification.Action.Builder(
-                Icon.createWithResource(this, R.drawable.lu_read), "Mark as read", markRead(m),
+                Icon.createWithResource(this, R.drawable.lu_read), "Mark as read", button(m, READ),
             ).setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ).build()
+            val delete = Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.lu_trash), "Delete", button(m, DELETE),
+            ).setSemanticAction(Notification.Action.SEMANTIC_ACTION_DELETE).build()
             val notification = Notification.Builder(this, NEW_MAIL)
                 .setSmallIcon(R.drawable.ic_mail)
                 .setLargeIcon(initial(m.from, colours[m.account]))
@@ -202,6 +206,7 @@ class SatchelApp : Application(), Listener {
                 .setWhen(minOf(m.date * 1000, System.currentTimeMillis()))
                 .setShowWhen(true)
                 .addAction(read)
+                .addAction(delete)
                 .setContentIntent(open(m))
                 .setCategory(Notification.CATEGORY_EMAIL)
                 .setGroup(GROUP)
@@ -227,21 +232,28 @@ class SatchelApp : Application(), Listener {
 
     override fun problem(message: String) = journal.note(message)
 
-    private fun markRead(m: Arrival) = PendingIntent.getBroadcast(
+    private fun button(m: Arrival, what: String) = PendingIntent.getBroadcast(
         this,
         0,
-        Intent(this, MarkRead::class.java)
-            .setAction(tag(m.account, m.thread))
+        // Android tells these apart by their action, not by what's in them.
+        Intent(this, Buttons::class.java)
+            .setAction("$what ${tag(m.account, m.thread)}")
+            .putExtra(BUTTON, what)
             .putExtra(ACCOUNT, m.account)
             .putExtra(THREAD, m.thread),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     /** From a notification, perhaps before the app has finished starting. */
-    fun markRead(account: String, thread: String) {
+    fun pressed(button: String, account: String, thread: String) {
         val satchel = runBlocking { withTimeoutOrNull(8_000) { mail.filterNotNull().first() } } ?: return
         awake.acquire(60_000)
-        satchel.setUnread(listOf(Chosen(account, thread, Place.All(Kind.INBOX))), false)
+        val chosen = listOf(Chosen(account, thread, Place.All(Kind.INBOX)))
+        when (button) {
+            READ -> satchel.setUnread(chosen, false)
+            // There's nowhere to offer Undo, so the server can know at once.
+            DELETE -> satchel.act(chosen, Action.Delete)?.let { satchel.settle(it.number) }
+        }
         dismiss(account, thread)
         changed(account)
     }
@@ -271,6 +283,9 @@ class SatchelApp : Application(), Listener {
         const val ACCOUNT = "account"
         const val THREAD = "thread"
         const val SUBJECT = "subject"
+        const val BUTTON = "button"
+        const val READ = "read"
+        const val DELETE = "delete"
         private const val GROUP = "mail"
         private const val SUMMARY = 2
         private const val STUCK = 3
@@ -302,18 +317,22 @@ private fun initial(name: String, rgb: Int?): Bitmap? {
     return picture
 }
 
-/** The button on a notification. */
-class MarkRead : BroadcastReceiver() {
+/** The buttons on a notification. */
+class Buttons : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as SatchelApp
         val account = intent.getStringExtra(SatchelApp.ACCOUNT) ?: return
         val thread = intent.getStringExtra(SatchelApp.THREAD) ?: return
+        val button = intent.getStringExtra(SatchelApp.BUTTON) ?: return
         val pending = goAsync()
         app.background.execute {
             try {
-                app.markRead(account, thread)
+                app.pressed(button, account, thread)
             } catch (e: Exception) {
-                app.journal.note("Couldn't mark as read: ${e.message}")
+                app.journal.note("Couldn't $button from a notification: ${e.message}")
+                app.mainExecutor.execute {
+                    Toast.makeText(app, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
+                }
             } finally {
                 pending.finish()
             }

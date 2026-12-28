@@ -4,7 +4,7 @@
 
 # Satchel
 
-A minimal native email app for Linux: one unified inbox, and nothing that isn't email.
+A minimal native email app for Linux and Android: one unified inbox, and nothing that isn't email.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark.png">
@@ -13,23 +13,37 @@ A minimal native email app for Linux: one unified inbox, and nothing that isn't 
 
 </div>
 
-- **Gmail** through browser sign-in, and any other provider over IMAP and SMTP
+- **Gmail** through Google's own sign-in, and any other provider over IMAP and SMTP
 - **Conversations, search and folders**, with recent mail kept for offline reading
-- **Private:** remote pictures stay blocked until you allow them, and there's no telemetry
-- **Undo** for sending, moving and deleting, and nothing is ever deleted for good
-- **At home on GNOME-style desktops:** GTK 4 and libadwaita, light and dark
+- **New mail at once**, with notifications, for as many accounts as you like
+- **Replies and forwards** that keep the original's formatting. What you write is plain text
 - **Any address on your own domain** can send and receive
+- **Undo** for sending, moving and deleting, and nothing is ever deleted for good
+- **Private:** remote pictures stay blocked until you allow them, and there's no telemetry
+- **At home on each:** GTK 4 and libadwaita on Linux, Material on Android, light and dark
 
-**Android:** an early app is in `android/`. It reads, archives, moves and deletes mail, and
-notifies you of new mail, but can't write it yet. Install it with [Obtainium](https://obtainium.imranr.dev/) from
-`https://github.com/michaelmassoni/satchel`, with **Filter APKs by regular expression** set to
-`^satchel-android-`. Gmail needs one more step: see [docs/gmail-setup.md](docs/gmail-setup.md#android).
+There is no calendar, address book, chat or filters, on purpose.
 
-**Status:** early development. Works day to day with Gmail and an IMAP host, but has had
-little testing beyond that.
+## Linux
 
-Run it with `nix run`. To connect Gmail you need your own Google client: see
-[docs/gmail-setup.md](docs/gmail-setup.md).
-What comes next is in [docs/roadmap.md](docs/roadmap.md).
+Run it with `nix run github:michaelmassoni/satchel`. To connect Gmail you need your own Google
+client: see [docs/gmail-setup.md](docs/gmail-setup.md).
+
+## Android
+
+Needs Android 12 or newer. Install it with [Obtainium](https://obtainium.imranr.dev/):
+
+- **App source:** `https://github.com/michaelmassoni/satchel`
+- **Filter APKs by regular expression:** `^satchel-android-`
+- **Filter release titles by regular expression:** `^Satchel Android `
+
+It does what the desktop app does, with swipes and sharing from other apps. Still missing: renaming
+and moving folders, and choosing how much mail to download and which folders to combine. Gmail needs
+Google Play services and [one more step](docs/gmail-setup.md#android).
+
+## Status
+
+Used day to day with Gmail and one IMAP host, with little testing beyond that. What comes next is in
+[docs/roadmap.md](docs/roadmap.md), and how to build it in [docs/development.md](docs/development.md).
 
 GPL-3.0-or-later.

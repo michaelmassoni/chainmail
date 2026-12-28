@@ -71,7 +71,7 @@
                 android:value="Keeps a connection to the user's own mail servers (IMAP IDLE) so new mail arrives at once" />
         </service>
 
-        <receiver android:name=".MarkRead" android:exported="false" />
+        <receiver android:name=".Buttons" android:exported="false" />
         <receiver android:name=".Waker" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

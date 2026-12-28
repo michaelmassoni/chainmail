@@ -516,7 +516,10 @@ async fn creates_folders_and_notices_new_mail_at_once() {
     assert!(imap.create(None, "a/b").await.is_err());
     assert!(imap.create(None, "  ").await.is_err());
     let twice = imap.create(Some(&name), "Inside").await;
-    assert!(twice.unwrap_err().is_refusal());
+    assert!(matches!(twice, Err(Error::BadFolderName(_))), "{twice:?}");
+    let taken = imap.create(None, "Taken").await.unwrap();
+    let onto = imap.rename(&taken, &Place::Top, "Entwürfe & more").await;
+    assert!(matches!(onto, Err(Error::BadFolderName(_))), "{onto:?}");
     let store = Mutex::new(Store::in_memory().unwrap());
     run(&mut imap, &store, 50).await;
     let folders = store.lock().unwrap().folders(ANN).unwrap();
@@ -524,6 +527,10 @@ async fn creates_folders_and_notices_new_mail_at_once() {
         .iter()
         .map(|f| (f.title.as_str(), f.depth))
         .collect();
+    assert!(
+        folders.iter().any(|f| f.name == name),
+        "found by the name it was given"
+    );
     assert!(shown.contains(&("Entwürfe & more", 0)) && shown.contains(&("Inside", 1)));
 
     // New mail ends the wait long before the limit.

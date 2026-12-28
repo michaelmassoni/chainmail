@@ -387,25 +387,37 @@ impl App {
                 f.depth,
             ));
         }
+        if self.same_account(&chosen) {
+            list.append(&crate::sidebar::row("list-add-symbolic", "New Folder…", 0));
+        }
         let popover = list_popover(&list);
         let (weak, closing) = (Rc::downgrade(self), popover.downgrade());
         list.connect_row_activated(move |_, row| {
             if let Some(popover) = closing.upgrade() {
                 popover.popdown();
             }
-            if let (Some(this), Some(f)) = (weak.upgrade(), folders.get(row.index() as usize)) {
-                this.move_chosen(Target::Folder(f.id));
+            let Some(this) = weak.upgrade() else { return };
+            match folders.get(row.index() as usize) {
+                Some(f) => this.move_chosen(Target::Folder(f.id)),
+                None => this.new_folder(None, None, this.chosen()),
             }
         });
         popover
     }
 
     /// Asks for a new folder's name and place. `account` and `inside` are the first choices.
-    pub fn new_folder(self: &Rc<Self>, account: Option<String>, inside: Option<i64>) {
+    /// Conversations in `moving`, all from one account, then go into it.
+    pub fn new_folder(
+        self: &Rc<Self>,
+        account: Option<String>,
+        inside: Option<i64>,
+        moving: Vec<Key>,
+    ) {
         let accounts = self.accounts.borrow().clone();
         if accounts.is_empty() {
             return;
         }
+        let account = moving.first().map(|(a, _)| a.clone()).or(account);
         let account = account.or_else(|| self.shown_account());
         let start = accounts
             .iter()
@@ -423,7 +435,7 @@ impl App {
             .use_subtitle(true)
             .model(&gtk::StringList::new(&addresses))
             .selected(start as u32)
-            .visible(accounts.len() > 1)
+            .visible(accounts.len() > 1 && moving.is_empty())
             .build();
         let parent = adw::ComboRow::builder().title("Parent Folder").build();
         // Folders can only go inside your own ones: Gmail's special folders don't allow it.
@@ -481,14 +493,19 @@ impl App {
                 inside,
                 title.clone(),
             );
+            let (moving, view) = (moving.clone(), this.view.get());
             glib::spawn_future_local(async move {
                 let text = match task.await {
-                    Ok(Ok(())) => {
-                        let toast = adw::Toast::builder()
-                            .title(format!("Created {title}"))
-                            .use_markup(false)
-                            .build();
-                        return this.toasts.add_toast(toast);
+                    Ok(Ok(id)) => {
+                        this.refresh();
+                        return match id {
+                            // Somewhere else, the same conversations may mean other messages.
+                            Some(id) if !moving.is_empty() && this.view.get() == view => {
+                                this.move_threads(&moving, Target::Folder(id))
+                            }
+                            _ if moving.is_empty() => this.say(&format!("Created {title}")),
+                            _ => this.say(&format!("Created {title}, but nothing was moved")),
+                        };
                     }
                     Ok(Err(e)) => e.to_string(),
                     Err(e) => e.to_string(),

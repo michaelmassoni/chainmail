@@ -143,6 +143,9 @@
   sense does nothing, so mail never goes somewhere unexpected.
 - **Notifications** show who it's from, the account, the subject and, opened out, the start of the
   message without quoted text. Android's own setting hides all that on the lock screen.
+- **Delete on a notification** has no Undo, because there's nowhere to show it. The mail is in Trash.
+- **A new folder can be made while moving mail**, which then goes into it. If the folder is made but
+  can't be found yet, nothing is moved.
 - **An account's colour** goes by its position until one is picked, and is chosen on each device.
 - **Emptying spam asks first** on the phone, and can still be undone.
 - **Save all** puts attachments in Downloads, because Android doesn't let that folder be picked.

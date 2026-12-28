@@ -14,7 +14,9 @@ selecting several messages, marking spam, choosing how far back to download.
 - Done: archive, delete, move, spam, with swipes and Undo (being tried on a real phone)
 - Done: writing, drafts, sharing into Satchel (being tried on a real phone)
 - Done: selecting several, search, emptying spam (being tried on a real phone)
+- Done: account colours, new folders, notifications with buttons (being tried on a real phone)
 - Preferences: combined folders, how far back to download
+- Renaming and moving folders
 
 ## Later, if publishing
 - Flatpak, Google verification

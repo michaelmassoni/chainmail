@@ -317,12 +317,25 @@ impl<S: Stream> Imap<S> {
     /// Creates a folder, inside `parent` (a server name) if given, and returns its server name.
     pub async fn create(&mut self, parent: Option<&str>, title: &str) -> Result<String> {
         let (name, _) = self.place(parent, title).await?;
-        self.command(&format!("CREATE {}", quote(&name)?)).await?;
+        if let Err(e) = self.command(&format!("CREATE {}", quote(&name)?)).await {
+            return Err(self.explain(e, &name).await);
+        }
         // So other mail apps show it too. Not every server has the idea.
         match self.command(&format!("SUBSCRIBE {}", quote(&name)?)).await {
             Err(e) if !e.is_refusal() => Err(e),
             _ => Ok(name),
         }
+    }
+
+    /// Says so plainly if a folder couldn't get a name because another has it.
+    async fn explain(&mut self, error: Error, name: &str) -> Error {
+        if error.is_refusal()
+            && let Ok(folders) = self.folders().await
+            && folders.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(name))
+        {
+            return Error::BadFolderName("There's already a folder with that name");
+        }
+        error
     }
 
     /// The server's name for a folder called `title` inside `parent`, and the separator.
@@ -400,8 +413,10 @@ impl<S: Stream> Imap<S> {
         if !delimiter.is_empty() && new.starts_with(&inside) {
             return Err(Error::BadFolderName("a folder can't go inside itself"));
         }
-        self.command(&format!("RENAME {} {}", quote(name)?, quote(&new)?))
-            .await?;
+        let rename = format!("RENAME {} {}", quote(name)?, quote(&new)?);
+        if let Err(e) = self.command(&rename).await {
+            return Err(self.explain(e, &new).await);
+        }
         // Servers should bring the folders inside along. Finish the job for any that don't.
         let mut renamed = vec![(name.to_owned(), new.clone())];
         for (old, _, _) in self.folders().await? {

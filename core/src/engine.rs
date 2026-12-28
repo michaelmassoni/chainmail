@@ -230,23 +230,32 @@ impl Engine {
     }
 
     /// Creates a folder, inside `parent` (a server name) if given.
+    /// Returns its id, unless it was created but couldn't be looked up yet.
     pub fn create_folder(
         &self,
         account: &Account,
         parent: Option<String>,
         title: String,
-    ) -> JoinHandle<Result<()>> {
+    ) -> JoinHandle<Result<Option<i64>>> {
         let (account, paths) = (account.clone(), self.paths.clone());
+        let store = self.store.clone();
         let worker = self.workers.get(&account.id()).map(|w| w.commands.clone());
         // On its own connection, so a long download doesn't hold it up.
         self.runtime.spawn(async move {
             let mut imap = connect(&account, &paths).await?;
-            imap.create(parent.as_deref(), &title).await?;
+            let name = imap.create(parent.as_deref(), &title).await?;
+            // It exists by now, so nothing that goes wrong from here on is a failure to create it.
+            let id = match sync::folders(&mut imap, &store, &account.id()).await {
+                Ok(()) => sync::lock(&store).folders(&account.id()).ok(),
+                Err(_) => None,
+            }
+            .and_then(|all| all.into_iter().find(|f| f.name == name))
+            .map(|f| f.id);
             if let Some(worker) = worker {
                 let _ = worker.send(Command::Refresh);
             }
             let _ = imap.logout().await;
-            Ok(())
+            Ok(id)
         })
     }
 

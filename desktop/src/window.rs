@@ -95,7 +95,7 @@ pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<R
                 match choice {
                     Choice::Show(view) => this.show_view(view),
                     Choice::NewFolder { account, inside } => {
-                        this.new_folder(Some(account), inside);
+                        this.new_folder(Some(account), inside, Vec::new());
                     }
                     Choice::Rename(id) => this.rename_folder(id),
                     Choice::MoveFolder(id) => this.move_folder(id),
@@ -417,7 +417,7 @@ impl App {
         action("spam", |this| this.move_chosen(Target::Spam));
         action("not-spam", |this| this.move_chosen(Target::Inbox));
         action("mark-unread", |this| this.mark_chosen(false));
-        action("new-folder", |this| this.new_folder(None, None));
+        action("new-folder", |this| this.new_folder(None, None, Vec::new()));
         self.connect_actions();
         self.connect_search();
         self.connect_select();
@@ -899,7 +899,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
     }
     match std::env::var("SATCHEL_SHOW").as_deref() {
         Ok("not-found") => setup::preview_not_found(app),
-        Ok("new-folder") => app.new_folder(None, None),
+        Ok("new-folder") => app.new_folder(None, None, Vec::new()),
         Ok("preferences") => preferences::open(app, false),
         Ok("accounts") => preferences::open(app, true),
         Ok("combined") => app.change_preferences(|p| {

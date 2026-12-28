@@ -802,6 +802,30 @@ impl Satchel {
         Ok(folders.into_iter().filter(fits).map(folder).collect())
     }
 
+    /// Creates a folder on the server, inside one of your own if given. Returns its id, unless it
+    /// was created but couldn't be looked up yet.
+    pub fn create_folder(
+        &self,
+        account: String,
+        inside: Option<i64>,
+        title: String,
+    ) -> Result<Option<i64>> {
+        let accounts = lock(&self.accounts).clone();
+        let Some(account) = accounts.into_iter().find(|a| a.id() == account) else {
+            return Err(Problem::Failed("That account was removed".into()));
+        };
+        let folders = lock(&self.store).folders(&account.id())?;
+        let parent = match inside {
+            None => None,
+            Some(id) => match folders.into_iter().find(|f| f.id == id) {
+                Some(f) => Some(f.name),
+                None => return Err(Problem::Failed("The parent folder has gone".into())),
+            },
+        };
+        let created = lock(&self.engine).create_folder(&account, parent, title);
+        wait(created)
+    }
+
     /// Does something to conversations here at once. The server isn't told until `settle`, so it
     /// can be undone until then. Only the latest action can: this settles the one before. Nothing
     /// is returned if there was nothing to do.

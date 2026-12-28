@@ -75,6 +75,9 @@ data class Done(
 /** Conversations waiting for a folder to be chosen. */
 data class Moving(val chosen: List<Chosen>, val folders: List<Folder>)
 
+/** A folder being made. What's chosen then goes into it. */
+data class NewFolder(val account: String, val chosen: List<Chosen> = emptyList())
+
 /** What's on screen. Everything slow happens in the core, off the main thread. */
 class Model(application: Application) : AndroidViewModel(application) {
     val app = application as SatchelApp
@@ -110,6 +113,7 @@ class Model(application: Application) : AndroidViewModel(application) {
     /** The account whose settings are open. */
     var account by mutableStateOf<String?>(null)
     var moving by mutableStateOf<Moving?>(null)
+    var newFolder by mutableStateOf<NewFolder?>(null)
 
     private val choices = application.getSharedPreferences("choices", Context.MODE_PRIVATE)
     var swipeRight by mutableStateOf(savedSwipe("swipe-right", Swipe.MOVE))
@@ -442,6 +446,25 @@ class Model(application: Application) : AndroidViewModel(application) {
             if (what.letter != null) app.stayAwakeToSend()
             runCatching { mail.settle(what.id) }
         }
+    }
+
+    /** False if it couldn't, which has then been said. */
+    suspend fun create(new: NewFolder, inside: Long?, title: String): Boolean {
+        val mail = app.mail.value ?: return false
+        // Not tied to the dialog: turning the phone mustn't stop this halfway.
+        return viewModelScope.async {
+            var id: Long? = null
+            io { id = mail.createFolder(new.account, inside, title) } ?: return@async false
+            if (newFolder == new) newFolder = null
+            reload(mail)
+            val to = id
+            when {
+                new.chosen.isEmpty() -> say("Created $title")
+                to != null -> act(new.chosen, Action.Move(to))
+                else -> say("Created $title, but nothing was moved")
+            }
+            true
+        }.await()
     }
 
     fun chooseFolder(chosen: List<Chosen>) = withMail {

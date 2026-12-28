@@ -204,31 +204,35 @@ fun MoveSheet(model: Model) {
             style = MaterialTheme.typography.titleMedium,
         )
         LazyColumn {
+            item(key = "new") {
+                Destination("New folder…", R.drawable.lu_folder_plus, 0) {
+                    model.moving = null
+                    val account = moving.chosen.firstOrNull()?.account
+                    if (account != null) model.newFolder = NewFolder(account, moving.chosen)
+                }
+            }
             items(moving.folders, key = { it.id }) { folder ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            model.moving = null
-                            val action = Action.Move(folder.id)
-                            model.actLater(moving.chosen, action)
-                        }
-                        .padding(horizontal = 24.dp, vertical = 14.dp)
-                        .padding(start = 20.dp * folder.depth.toInt().coerceAtMost(4)),
-                    Arrangement.spacedBy(16.dp),
-                    Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painterResource(iconOf(folder.kind)),
-                        null,
-                        Modifier.size(20.dp),
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(folder.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Destination(folder.title, iconOf(folder.kind), folder.depth.toInt()) {
+                    model.moving = null
+                    model.actLater(moving.chosen, Action.Move(folder.id))
                 }
             }
         }
     }
+}
+
+@Composable
+private fun Destination(title: String, icon: Int, depth: Int, go: () -> Unit) = Row(
+    Modifier
+        .fillMaxWidth()
+        .clickable(onClick = go)
+        .padding(horizontal = 24.dp, vertical = 14.dp)
+        .padding(start = 20.dp * depth.coerceAtMost(4)),
+    Arrangement.spacedBy(16.dp),
+    Alignment.CenterVertically,
+) {
+    Icon(painterResource(icon), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Offers Undo for a few seconds. When that ends, the server is told. */

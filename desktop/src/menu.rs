@@ -110,6 +110,9 @@ impl App {
         add("not-spam", |this, keys| {
             this.move_threads(keys, Target::Inbox)
         });
+        add("new-folder", |this, keys| {
+            this.new_folder(None, None, keys.to_vec())
+        });
         add("save", |this, keys| {
             if let Some((_, id, _)) = this.newest(keys) {
                 this.save_as(id);
@@ -166,7 +169,10 @@ impl App {
             folders.append_item(&item);
         }
         let moving = section(&[("Archive", "archive", roles.iter().all(|r| r.can_archive()))]);
-        if folders.n_items() > 0 {
+        if self.same_account(keys) {
+            let last = gio::Menu::new();
+            last.append(Some("New Folder…"), Some("message.new-folder"));
+            folders.append_section(None, &last);
             moving.append_submenu(Some("Move to Folder"), &folders);
         }
         for (label, action, wanted) in [
@@ -189,14 +195,17 @@ impl App {
         menu
     }
 
+    pub fn same_account(&self, keys: &[Key]) -> bool {
+        let first = keys.first();
+        first.is_some_and(|(account, _)| keys.iter().all(|(a, _)| a == account))
+    }
+
     /// Where these conversations could be moved. Nowhere if they're from different accounts.
     pub fn destinations(&self, keys: &[Key]) -> Vec<Folder> {
-        let Some((account, _)) = keys.first() else {
-            return Vec::new();
-        };
-        if keys.iter().any(|(a, _)| a != account) {
+        if !self.same_account(keys) {
             return Vec::new();
         }
+        let account = &keys[0].0;
         let views: Vec<View> = keys.iter().map(|(a, t)| self.view_for(a, t)).collect();
         let mut folders = self.store.folders(account).unwrap_or_default();
         folders.retain(|f| !views.iter().all(|v| v.includes(f)) && f.role.takes_mail());

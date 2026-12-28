@@ -22,6 +22,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -66,6 +68,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
@@ -445,10 +448,15 @@ private fun Folders(model: Model, drawer: DrawerState) {
                     val folders = model.folders.filter { it.account == id }
                     val hidden = if (!shut) 0u
                     else folders.filter { it.kind == Kind.INBOX }.sumOf { it.unread }
+                    var menu by remember { mutableStateOf(false) }
+                    Box { AccountMenu(model, account.address, menu, { menu = false }) }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { model.toggle(id) }
+                            .combinedClickable(
+                                onLongClickLabel = "More",
+                                onLongClick = { menu = true },
+                            ) { model.toggle(id) }
                             .semantics { stateDescription = if (shut) "Collapsed" else "Expanded" }
                             .padding(start = 28.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
                         Arrangement.spacedBy(10.dp),
@@ -494,6 +502,24 @@ private fun Folders(model: Model, drawer: DrawerState) {
         )
     }
 }
+
+@Composable
+private fun AccountMenu(model: Model, address: String, open: Boolean, close: () -> Unit) =
+    DropdownMenu(open, close, offset = DpOffset(28.dp, 48.dp)) {
+        @Composable
+        fun choice(text: String, icon: Int, run: () -> Unit) = DropdownMenuItem(
+            text = { Text(text) },
+            onClick = { close(); run() },
+            leadingIcon = { Icon(painterResource(icon), null, Modifier.size(20.dp)) },
+        )
+        choice("New folder…", R.drawable.lu_folder_plus) {
+            model.newFolder = NewFolder(address.lowercase())
+        }
+        choice("Account settings", R.drawable.lu_settings) {
+            model.account = address
+            model.screen = Screen.ACCOUNT
+        }
+    }
 
 /** A folder that's listed. `shut` is null if there's nothing inside it. */
 private class Line(val folder: Folder, val shut: Boolean?, val unread: UInt)
