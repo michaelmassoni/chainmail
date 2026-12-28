@@ -1,4 +1,5 @@
-//! Brings the local copy of a folder up to date. Read-only: it never changes the server.
+//! Brings the local copy of a folder up to date. Read-only: changes to the server are in
+//! [`crate::actions`].
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -56,6 +57,9 @@ pub async fn folder<S: Stream>(
     if before.uid_validity.is_some() && before.uid_validity != now.uid_validity {
         lock(store).reset_folder(folder)?;
         before = FolderState::default();
+    }
+    if before.uid_validity.is_none() {
+        lock(store).set_uid_validity(folder, now.uid_validity)?;
     }
     // Without a modseq, flag changes can't be noticed this way.
     if now.modseq.is_some() && now == before {
@@ -217,7 +221,7 @@ fn save(store: &Mutex<Store>, account: &str, folder: i64, m: &Summary) -> Result
 }
 
 /// Writes UIDs compactly: `1:3,7`.
-fn uid_set(uids: &[u32]) -> String {
+pub(crate) fn uid_set(uids: &[u32]) -> String {
     let mut sorted = uids.to_vec();
     sorted.sort_unstable();
     let mut ranges: Vec<(u32, u32)> = Vec::new();

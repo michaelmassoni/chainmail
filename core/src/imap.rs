@@ -7,7 +7,8 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::time::Duration;
 
-use async_imap::imap_proto::{AttributeValue, NameAttribute, Response, Status};
+use async_imap::imap_proto::rfc4315::UidSetMember;
+use async_imap::imap_proto::{AttributeValue, NameAttribute, Response, ResponseCode, Status};
 use async_imap::{Authenticator, Client, Session};
 use base64::Engine;
 use base64::alphabet::Alphabet;
@@ -235,6 +236,150 @@ impl<S: Stream> Imap<S> {
     }
 
     /// Runs a command that has no interesting reply.
+    /// Opens a folder to change what's in it.
+    pub async fn select(&mut self, folder: &str) -> Result<FolderState> {
+        let mailbox = timed(self.session.select(folder)).await?;
+        Ok(FolderState {
+            uid_validity: mailbox.uid_validity,
+            uid_next: mailbox.uid_next,
+            modseq: mailbox.highest_modseq,
+            exists: Some(mailbox.exists),
+        })
+    }
+
+    /// Moves messages out of the selected folder. If the server says where they went, returns
+    /// the target's UIDVALIDITY and `(old uid, new uid)`.
+    ///
+    /// Safe to repeat: messages that have already moved are no longer there to move again.
+    pub async fn uid_move(
+        &mut self,
+        uids: &str,
+        target: &str,
+    ) -> Result<Option<(u32, Vec<(u32, u32)>)>> {
+        let can_move = self.has("MOVE").await?;
+        if !can_move && !self.has("UIDPLUS").await? {
+            // Without these, removing the original would also permanently delete any other
+            // message in the folder that happens to be marked as deleted.
+            return Err(Error::Refused(
+                "this mail server can't move messages safely".into(),
+            ));
+        }
+        let verb = if can_move { "MOVE" } else { "COPY" };
+        let command = format!("UID {verb} {uids} {}", quote(target)?);
+        let id = timed(self.session.run_command(&command)).await?;
+        let mut places = None;
+        self.replies(&id, BODY_TIMEOUT, |response| {
+            let code = match response {
+                Response::Data { outcome, .. } | Response::Done { outcome, .. } => &outcome.code,
+                _ => return,
+            };
+            if let Some(ResponseCode::CopyUid(validity, from, to)) = code {
+                let (from, to) = (expand(from), expand(to));
+                if from.len() == to.len() {
+                    places = Some((*validity, from.into_iter().zip(to).collect()));
+                }
+            }
+        })
+        .await?;
+        if !can_move {
+            self.command(&format!("UID STORE {uids} +FLAGS.SILENT (\\Deleted)"))
+                .await?;
+            self.command(&format!("UID EXPUNGE {uids}")).await?;
+        }
+        Ok(places)
+    }
+
+    /// Creates a folder, inside `parent` (a server name) if given, and returns its server name.
+    pub async fn create(&mut self, parent: Option<&str>, title: &str) -> Result<String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::BadFolderName("the folder needs a name"));
+        }
+        let mut delimiter = None;
+        let id = timed(self.session.run_command("LIST \"\" \"\"")).await?;
+        self.replies(&id, TIMEOUT, |response| {
+            if let Response::MailboxData(async_imap::imap_proto::MailboxDatum::List(entry)) =
+                response
+            {
+                delimiter = entry.delimiter.as_deref().map(str::to_owned);
+            }
+        })
+        .await?;
+        if title.chars().any(char::is_control)
+            || delimiter.as_ref().is_some_and(|d| title.contains(d))
+        {
+            return Err(Error::BadFolderName(
+                "folder names can't contain that character",
+            ));
+        }
+        let name = match (parent, delimiter) {
+            (Some(parent), Some(d)) => format!("{parent}{d}{}", encode_name(title)),
+            (Some(_), None) => {
+                return Err(Error::Refused(
+                    "this mail server doesn't have nested folders".into(),
+                ));
+            }
+            (None, Some(d)) => {
+                // Some servers keep everything inside the inbox.
+                let inside = format!("INBOX{d}");
+                let mut others = self.folders().await?;
+                others.retain(|(_, _, role)| *role != Role::Inbox);
+                let all = others.iter().all(|(name, _, _)| name.starts_with(&inside));
+                let prefix = if all && !others.is_empty() {
+                    &inside
+                } else {
+                    ""
+                };
+                format!("{prefix}{}", encode_name(title))
+            }
+            (None, None) => encode_name(title),
+        };
+        self.command(&format!("CREATE {}", quote(&name)?)).await?;
+        // So other mail apps show it too. Not every server has the idea.
+        match self.command(&format!("SUBSCRIBE {}", quote(&name)?)).await {
+            Err(e) if !e.is_refusal() => Err(e),
+            _ => Ok(name),
+        }
+    }
+
+    /// Waits until something happens in a folder, `limit` passes, or `stop` finishes. Returns
+    /// straight away if the folder has already changed since `known`.
+    ///
+    /// What `stop` gave is returned even if the connection turns out to be dead.
+    pub async fn idle<T>(
+        mut self,
+        folder: &str,
+        known: FolderState,
+        limit: Duration,
+        stop: impl Future<Output = T>,
+    ) -> (Option<T>, Result<Self>) {
+        let place = |s: FolderState| (s.uid_validity, s.uid_next, s.exists);
+        match self.open(folder).await {
+            Err(e) => return (None, Err(e)),
+            Ok(now) if place(now) != place(known) => return (None, Ok(self)),
+            Ok(_) => {}
+        }
+        let mut handle = self.session.idle();
+        if let Err(e) = timed(handle.init()).await {
+            return (None, Err(e));
+        }
+        let stopped = {
+            // Dropping `_keep` would end the wait.
+            let (news, _keep) = handle.wait_with_timeout(limit);
+            tokio::select! {
+                biased;
+                value = stop => Some(value),
+                _ = news => None,
+                // The server's own "still here" messages restart the timeout above.
+                () = tokio::time::sleep(limit) => None,
+            }
+        };
+        // After the computer has slept, this is where a dead connection is noticed.
+        let session = within(Duration::from_secs(10), handle.done()).await;
+        (stopped, session.map(|session| Self { session }))
+    }
+
+    /// Runs a command that has no interesting answer.
     pub async fn command(&mut self, command: &str) -> Result<()> {
         timed(self.session.run_command_and_check_ok(command)).await
     }
@@ -256,10 +401,11 @@ impl<S: Stream> Imap<S> {
                     outcome,
                 } if tag == id => {
                     if *status == Status::Ok {
+                        each(reply.parsed());
                         return Ok(());
                     }
                     let why = outcome.information.as_deref().unwrap_or("command refused");
-                    return Err(async_imap::error::Error::Bad(why.into()).into());
+                    return Err(Error::Refused(why.into()));
                 }
                 other => each(other),
             }
@@ -340,15 +486,73 @@ fn role(name: &str, title: &str, attributes: &[NameAttribute<'_>]) -> Role {
     }
 }
 
-/// Folder names travel in "modified UTF-7": `&` starts a base64 run of UTF-16, ended by `-`.
-fn decode_name(name: &str) -> String {
+fn quote(name: &str) -> Result<String> {
+    if name.contains(['\r', '\n', '\0']) {
+        return Err(Error::BadFolderName(
+            "folder names can't contain that character",
+        ));
+    }
+    let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("\"{name}\""))
+}
+
+fn expand(set: &[UidSetMember]) -> Vec<u32> {
+    let mut uids = Vec::new();
+    for member in set {
+        match member {
+            UidSetMember::Uid(uid) => uids.push(*uid),
+            UidSetMember::UidRange(range) => uids.extend(range.clone()),
+        }
+    }
+    uids
+}
+
+fn name_engine() -> GeneralPurpose {
     let alphabet =
         Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,")
             .expect("64 characters");
     let config = GeneralPurposeConfig::new()
+        .with_encode_padding(false)
         .with_decode_padding_mode(DecodePaddingMode::Indifferent)
         .with_decode_allow_trailing_bits(true);
-    let engine = GeneralPurpose::new(&alphabet, config);
+    GeneralPurpose::new(&alphabet, config)
+}
+
+fn encode_name(name: &str) -> String {
+    let engine = name_engine();
+    let mut out = String::new();
+    let mut run = Vec::new();
+    let flush = |run: &mut Vec<u8>, out: &mut String| {
+        if !run.is_empty() {
+            out.push('&');
+            out.push_str(&engine.encode(&*run));
+            out.push('-');
+            run.clear();
+        }
+    };
+    for c in name.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut run, &mut out);
+            out.push(c);
+            if c == '&' {
+                out.push('-');
+            }
+        } else {
+            let mut units = [0; 2];
+            run.extend(
+                c.encode_utf16(&mut units)
+                    .iter()
+                    .flat_map(|u| u.to_be_bytes()),
+            );
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// Folder names travel in "modified UTF-7": `&` starts a base64 run of UTF-16, ended by `-`.
+fn decode_name(name: &str) -> String {
+    let engine = name_engine();
     let mut out = String::new();
     let mut rest = name;
     while let Some((before, after)) = rest.split_once('&') {
@@ -469,6 +673,10 @@ mod tests {
         assert_eq!(decode_name("Entw&APw-rfe"), "Entwürfe");
         assert_eq!(decode_name("R&-D"), "R&D");
         assert_eq!(decode_name("broken&"), "broken&");
+        for name in ["R&D", "Entwürfe", "日本語 & more", "📬 Post"] {
+            assert_eq!(decode_name(&encode_name(name)), name);
+        }
+        assert_eq!(encode_name("Entwürfe"), "Entw&APw-rfe");
         let levels = |n, d| folder_path(n, d).replace(LEVEL, ">");
         assert_eq!(levels("Personal/R&-D", Some("/")), "Personal>R&D");
         assert_eq!(levels("[Gmail]/Sent Mail", Some("/")), "Sent Mail");

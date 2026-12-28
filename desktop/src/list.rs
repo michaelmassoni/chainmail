@@ -59,7 +59,7 @@ mod imp {
             }
             self.dot.set_valign(gtk::Align::Center);
             self.dot.add_css_class("unread-dot");
-            self.clip.set_icon_name(Some("mail-attachment-symbolic"));
+            self.clip.set_icon_name(Some("satchel-attachment-symbolic"));
             self.clip.set_pixel_size(12);
             self.clip.add_css_class("dim-label");
             self.account.set_valign(gtk::Align::Center);

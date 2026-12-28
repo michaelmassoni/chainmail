@@ -4,19 +4,21 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::accounts::{Account, Login, Paths};
-use crate::imap::Imap;
+use crate::imap::{Imap, Stream};
 use crate::keyring::{self, Kind};
 use crate::store::{Role, Store};
-use crate::{Error, Result, Secret, sync};
+use crate::{Error, Result, Secret, actions, sync};
 
 const CHECK_EVERY: Duration = Duration::from_secs(120);
+/// How often to check the other folders while the server is watching the inbox for us.
+const CHECK_EVERY_IDLE: Duration = Duration::from_secs(300);
 const OLDER: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum Event {
     /// The store has something new for this account.
     Changed(String),
     Status(String, Status),
+    /// The server refused something the user did, and it has been put back.
+    Problem(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,12 +62,15 @@ pub struct Engine {
 impl Engine {
     pub fn new(paths: Paths) -> Result<(Self, UnboundedReceiver<Event>)> {
         let (events, receiver) = unbounded_channel();
+        let store = Store::open(&paths.database())?;
+        // Nobody can press Undo on something from last time.
+        store.release()?;
         let engine = Self {
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()?,
-            store: Arc::new(Mutex::new(Store::open(&paths.database())?)),
+            store: Arc::new(Mutex::new(store)),
             paths,
             events,
             workers: HashMap::new(),
@@ -85,13 +92,31 @@ impl Engine {
 
     /// Starts syncing an account, replacing any worker it already has.
     pub fn start(&mut self, account: Account) {
+        let paths = self.paths.clone();
+        let to = account.clone();
+        self.start_with(account, move || {
+            let (account, paths) = (to.clone(), paths.clone());
+            async move { connect(&account, &paths).await }
+        });
+    }
+
+    /// Like [`Engine::start`], with another way to connect. Tests use a server without TLS.
+    #[doc(hidden)]
+    pub fn start_with<S, F>(
+        &mut self,
+        account: Account,
+        connect: impl Fn() -> F + Send + Sync + 'static,
+    ) where
+        S: Stream + 'static,
+        F: Future<Output = Result<Imap<S>>> + Send + 'static,
+    {
         let id = account.id();
         self.stop(&id);
         let (commands, receiver) = unbounded_channel();
         let worker = Connection {
             id: id.clone(),
-            account,
-            paths: self.paths.clone(),
+            google: account.is_google(),
+            connect,
             store: self.store.clone(),
             events: self.events.clone(),
             open: Vec::new(),
@@ -122,6 +147,28 @@ impl Engine {
         })
     }
 
+    /// Creates a folder, inside `parent` (a server name) if given.
+    pub fn create_folder(
+        &self,
+        account: &Account,
+        parent: Option<String>,
+        title: String,
+    ) -> JoinHandle<Result<()>> {
+        let (account, paths) = (account.clone(), self.paths.clone());
+        let worker = self.workers.get(&account.id()).map(|w| w.commands.clone());
+        // On its own connection, so a long download doesn't hold it up.
+        self.runtime.spawn(async move {
+            let mut imap = connect(&account, &paths).await?;
+            imap.create(parent.as_deref(), &title).await?;
+            if let Some(worker) = worker {
+                let _ = worker.send(Command::Refresh);
+            }
+            let _ = imap.logout().await;
+            Ok(())
+        })
+    }
+
+    /// Checks for mail now, and sends any waiting changes.
     pub fn refresh(&self) {
         for worker in self.workers.values() {
             let _ = worker.commands.send(Command::Refresh);
@@ -168,17 +215,46 @@ pub async fn check_password(account: &Account, password: &Secret) -> Result<()> 
     crate::smtp::check(&crate::smtp::password(smtp, username, password)?).await
 }
 
-struct Connection {
+async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
+    let secret = keyring::load(&account.id(), secret_kind(account))
+        .await?
+        .ok_or(Error::SignInExpired)?;
+    match &account.login {
+        Login::Google => {
+            let client = paths.load_google_client()?.ok_or(Error::SignInExpired)?;
+            let access = client.refresh(&secret).await?;
+            Imap::gmail(&account.address, &access.token).await
+        }
+        Login::Password { username, imap, .. } => Imap::password(imap, username, &secret).await,
+    }
+}
+
+/// What to do after waiting for news.
+enum Watch {
+    SyncNow,
+    /// The server can't tell us, so check again in a while.
+    Wait,
+    /// The account was removed or the app is closing.
+    Closed,
+}
+
+struct Connection<C> {
     id: String,
-    account: Account,
-    paths: Paths,
+    google: bool,
+    /// Makes a new connection to the server, already signed in.
+    connect: C,
     store: Arc<Mutex<Store>>,
     events: UnboundedSender<Event>,
     /// Folders the user has looked at, which are kept fresh along with the inbox and sent mail.
     open: Vec<i64>,
 }
 
-impl Connection {
+impl<S, F, C> Connection<C>
+where
+    S: Stream + 'static,
+    F: Future<Output = Result<Imap<S>>> + Send,
+    C: Fn() -> F + Send + Sync,
+{
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut imap = None;
         let mut failures = 0;
@@ -188,7 +264,11 @@ impl Connection {
                 Ok(()) => {
                     failures = 0;
                     self.report(Status::UpToDate);
-                    CHECK_EVERY
+                    match self.watch(&mut imap, &mut commands).await {
+                        Watch::Closed => return,
+                        Watch::SyncNow => Duration::ZERO,
+                        Watch::Wait => CHECK_EVERY,
+                    }
                 }
                 Err(error) => {
                     imap = None;
@@ -216,6 +296,45 @@ impl Connection {
         }
     }
 
+    /// Has the server say when something happens in the inbox, so new mail arrives at once.
+    async fn watch(
+        &mut self,
+        connection: &mut Option<Imap<S>>,
+        commands: &mut UnboundedReceiver<Command>,
+    ) -> Watch {
+        let Some(mut imap) = connection.take() else {
+            return Watch::Wait;
+        };
+        let folders = sync::lock(&self.store).folders(&self.id);
+        let inbox = folders
+            .unwrap_or_default()
+            .into_iter()
+            .find(|f| f.role == Role::Inbox);
+        let Some(inbox) = inbox else {
+            return Watch::Wait;
+        };
+        let state = sync::lock(&self.store).state(inbox.id);
+        let (Ok(true), Ok(state)) = (imap.has("IDLE").await, state) else {
+            return Watch::Wait;
+        };
+        let started = Instant::now();
+        let (command, result) = imap
+            .idle(&inbox.name, state, CHECK_EVERY_IDLE, commands.recv())
+            .await;
+        let failed = result.is_err();
+        *connection = result.ok();
+        match command {
+            Some(None) => Watch::Closed,
+            Some(Some(command)) => {
+                self.accept(command);
+                Watch::SyncNow
+            }
+            // A server that always refuses mustn't be asked in a tight loop.
+            None if failed && started.elapsed() < Duration::from_secs(15) => Watch::Wait,
+            None => Watch::SyncNow,
+        }
+    }
+
     fn accept(&mut self, command: Command) {
         let folder = match command {
             Command::Refresh => return,
@@ -231,24 +350,7 @@ impl Connection {
         self.open.truncate(5);
     }
 
-    async fn connect(&self) -> Result<Imap> {
-        let secret = keyring::load(&self.id, secret_kind(&self.account))
-            .await?
-            .ok_or(Error::SignInExpired)?;
-        match &self.account.login {
-            Login::Google => {
-                let client = self
-                    .paths
-                    .load_google_client()?
-                    .ok_or(Error::SignInExpired)?;
-                let access = client.refresh(&secret).await?;
-                Imap::gmail(&self.account.address, &access.token).await
-            }
-            Login::Password { username, imap, .. } => Imap::password(imap, username, &secret).await,
-        }
-    }
-
-    async fn sync(&self, connection: &mut Option<Imap>) -> Result<()> {
+    async fn sync(&self, connection: &mut Option<Imap<S>>) -> Result<()> {
         // A server may have closed an idle connection; that deserves one quiet retry.
         if let Some(imap) = connection {
             match self.sync_all(imap).await {
@@ -257,11 +359,12 @@ impl Connection {
             }
         }
         *connection = None;
-        let imap = connection.insert(self.connect().await?);
+        let imap = connection.insert((self.connect)().await?);
         self.sync_all(imap).await
     }
 
-    async fn sync_all(&self, imap: &mut Imap) -> Result<()> {
+    async fn sync_all(&self, imap: &mut Imap<S>) -> Result<()> {
+        self.act(imap).await?;
         // Every time, so folders made or renamed elsewhere show up.
         sync::folders(imap, &self.store, &self.id).await?;
         self.changed();
@@ -276,8 +379,10 @@ impl Connection {
         };
         folders.retain(|f| rank(f.id, f.role) != usize::MAX);
         folders.sort_by_key(|f| rank(f.id, f.role));
-        let options = sync::Options::new(self.account.is_google());
+        let options = sync::Options::new(self.google);
         for folder in folders {
+            // A first download can take minutes, and your changes shouldn't wait for all of it.
+            self.act(imap).await?;
             sync::folder(
                 imap,
                 &self.store,
@@ -291,6 +396,13 @@ impl Connection {
         }
         self.changed();
         Ok(())
+    }
+
+    async fn act(&self, imap: &mut Imap<S>) -> Result<()> {
+        actions::run(imap, &self.store, &self.id, |why| {
+            let _ = self.events.send(Event::Problem(why));
+        })
+        .await
     }
 
     fn changed(&self) {

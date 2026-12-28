@@ -7,10 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use satchel_core::accounts::{Account, Login, Paths, Security};
+use satchel_core::engine::Engine;
 use satchel_core::imap::Imap;
-use satchel_core::store::{Role, Store, View};
+use satchel_core::store::{Role, Store, Target, View};
 use satchel_core::sync::{self, Options};
-use satchel_core::{Error, Secret};
+use satchel_core::{Error, Secret, actions};
 use tokio::net::TcpStream;
 
 const ANN: &str = "ann";
@@ -310,4 +312,267 @@ async fn wrong_password_is_reported_as_such() {
         .unwrap();
     let result = Imap::login(stream, ANN, &Secret::new("wrong")).await;
     assert!(matches!(result, Err(Error::AuthRejected(_))));
+}
+
+/// What a separate mail app would see in a folder.
+async fn on_server(server: &Server, folder: &str, query: &str) -> usize {
+    let mut other = server.connect().await;
+    other.open(folder).await.unwrap();
+    other.uid_search(query).await.unwrap().len()
+}
+
+#[tokio::test]
+async fn your_changes_reach_the_server() {
+    let server = Server::start("actions");
+    let mut imap = server.connect().await;
+    let store = Mutex::new(Store::in_memory().unwrap());
+    for n in 1..=4 {
+        imap.append("INBOX", &mail(n, None)).await.unwrap();
+    }
+    // Marked for deletion by another app, which we must never act on.
+    imap.command("SELECT INBOX").await.unwrap();
+    imap.command("UID STORE 4 +FLAGS (\\Deleted)")
+        .await
+        .unwrap();
+    run(&mut imap, &store, 50).await;
+    let all = View::AllInboxes;
+    let thread = |subject: &str| {
+        let threads = store.lock().unwrap().threads(all).unwrap();
+        let found = threads.into_iter().find(|t| t.subject == subject);
+        found.unwrap().thread
+    };
+    let (one, two) = (thread("Message 1"), thread("Message 2"));
+    {
+        let s = store.lock().unwrap();
+        s.set_seen(ANN, &one, all, true).unwrap();
+        // The archive doesn't exist yet, so it has to be created.
+        s.move_thread(ANN, &one, all, Target::Archive).unwrap();
+        s.move_thread(ANN, &two, all, Target::Trash).unwrap();
+        s.release().unwrap();
+    }
+    let fail = |why| panic!("{why}");
+    actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+    assert_eq!(store.lock().unwrap().waiting().unwrap(), 0);
+    assert_eq!(on_server(&server, "INBOX", "ALL").await, 2);
+    assert_eq!(on_server(&server, "Archive", "SEEN").await, 1);
+    assert_eq!(on_server(&server, "Trash", "UNSEEN").await, 1);
+
+    // The moved copies are known straight away, and a sync agrees with them.
+    let archived = |store: &Mutex<Store>| {
+        let s = store.lock().unwrap();
+        let folders = s.folders(ANN).unwrap();
+        let archive = folders.iter().find(|f| f.role == Role::Archive).unwrap();
+        (archive.id, s.uids(archive.id).unwrap().len())
+    };
+    let (archive, count) = archived(&store);
+    assert_eq!(count, 1);
+    run(&mut imap, &store, 50).await;
+    assert_eq!(archived(&store).1, 1);
+    assert_eq!(subjects(&store), ["Message 3", "Message 4"]);
+
+    // Back again, and unread.
+    let view = View::Folder(archive);
+    let inbox = store.lock().unwrap().folders(ANN).unwrap()[0].id;
+    {
+        let s = store.lock().unwrap();
+        s.set_seen(ANN, &one, view, false).unwrap();
+        s.move_thread(ANN, &one, view, Target::Folder(inbox))
+            .unwrap();
+        s.release().unwrap();
+    }
+    actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+    run(&mut imap, &store, 50).await;
+    assert_eq!(subjects(&store), ["Message 1", "Message 3", "Message 4"]);
+    assert_eq!(on_server(&server, "INBOX", "UNSEEN").await, 3);
+}
+
+#[tokio::test]
+async fn a_repeated_or_outdated_change_is_harmless() {
+    let server = Server::start("repeat");
+    let mut imap = server.connect().await;
+    let store = Mutex::new(Store::in_memory().unwrap());
+    for n in 1..=2 {
+        imap.append("INBOX", &mail(n, None)).await.unwrap();
+    }
+    imap.command("CREATE Work").await.unwrap();
+    imap.append("Work", &mail(3, None)).await.unwrap();
+    run(&mut imap, &store, 50).await;
+    let threads = store.lock().unwrap().threads(View::AllInboxes).unwrap();
+    let trash = |thread: &str, view| {
+        let s = store.lock().unwrap();
+        s.move_thread(ANN, thread, view, Target::Trash).unwrap();
+        s.release().unwrap();
+        s.next_batch(ANN).unwrap().unwrap()
+    };
+
+    // The server moved it, but the connection dropped before we heard.
+    let batch = trash(&threads[0].thread, View::AllInboxes);
+    let mut other = server.connect().await;
+    other.command("CREATE Trash").await.unwrap();
+    other.select("INBOX").await.unwrap();
+    let uid = batch.items[0].1.to_string();
+    other.uid_move(&uid, "Trash").await.unwrap();
+    let fail = |why| panic!("{why}");
+    actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+    assert_eq!(on_server(&server, "Trash", "ALL").await, 1);
+    assert_eq!(on_server(&server, "INBOX", "ALL").await, 1);
+
+    // The folder was replaced, so the same number is now someone else's message.
+    let folders = store.lock().unwrap().folders(ANN).unwrap();
+    let work = folders.iter().find(|f| f.name == "Work").unwrap().id;
+    let view = View::Folder(work);
+    let thread = store.lock().unwrap().threads(view).unwrap()[0]
+        .thread
+        .clone();
+    trash(&thread, view);
+    other.command("CLOSE").await.unwrap();
+    other.command("DELETE Work").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await; // UIDVALIDITY is a time in seconds
+    other.command("CREATE Work").await.unwrap();
+    other.append("Work", &mail(9, None)).await.unwrap();
+    actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+    assert_eq!(on_server(&server, "Work", "ALL").await, 1);
+    assert_eq!(on_server(&server, "Trash", "ALL").await, 1);
+
+    // Refused outright: the message comes back, with a reason.
+    run(&mut imap, &store, 50).await;
+    let left = store.lock().unwrap().threads(view).unwrap()[0]
+        .thread
+        .clone();
+    trash(&left, view);
+    other.command("DELETE Work").await.unwrap();
+    let mut problems = Vec::new();
+    actions::run(&mut imap, &store, ANN, |why| problems.push(why))
+        .await
+        .unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(store.lock().unwrap().waiting().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn creates_folders_and_notices_new_mail_at_once() {
+    let server = Server::start("idle");
+    let mut imap = server.connect().await;
+    let name = imap.create(None, "Entwürfe & more").await.unwrap();
+    imap.create(Some(&name), "Inside").await.unwrap();
+    assert!(imap.create(None, "a/b").await.is_err());
+    assert!(imap.create(None, "  ").await.is_err());
+    let twice = imap.create(Some(&name), "Inside").await;
+    assert!(twice.unwrap_err().is_refusal());
+    let store = Mutex::new(Store::in_memory().unwrap());
+    run(&mut imap, &store, 50).await;
+    let folders = store.lock().unwrap().folders(ANN).unwrap();
+    let shown: Vec<_> = folders
+        .iter()
+        .map(|f| (f.title.as_str(), f.depth))
+        .collect();
+    assert!(shown.contains(&("Entwürfe & more", 0)) && shown.contains(&("Inside", 1)));
+
+    // New mail ends the wait long before the limit.
+    let known = imap.open("INBOX").await.unwrap();
+    let mut other = server.connect().await;
+    let limit = Duration::from_secs(20);
+    let started = std::time::Instant::now();
+    let never = std::future::pending::<()>();
+    let (idle, ()) = tokio::join!(imap.idle("INBOX", known, limit, never), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        other.append("INBOX", &mail(1, None)).await.unwrap();
+    });
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // So does mail that slipped in before the wait began, or being asked to stop.
+    let started = std::time::Instant::now();
+    let never = std::future::pending::<()>();
+    let (_, imap) = idle.1.unwrap().idle("INBOX", known, limit, never).await;
+    let mut imap = imap.unwrap();
+    let known = imap.open("INBOX").await.unwrap();
+    let (stopped, imap) = imap.idle("INBOX", known, limit, async { 7 }).await;
+    assert_eq!(stopped, Some(7));
+    imap.unwrap().uid_search("ALL").await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The whole engine, as the app runs it: waiting for news, acting, and reconnecting.
+#[test]
+fn the_engine_keeps_both_sides_in_step() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = Server::start("engine");
+    let mut phone = runtime.block_on(server.connect());
+    runtime
+        .block_on(phone.append("INBOX", &mail(1, None)))
+        .unwrap();
+    let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
+    let (mut engine, _events) = Engine::new(paths.clone()).unwrap();
+    let nowhere = satchel_core::accounts::Server {
+        host: String::new(),
+        port: 0,
+        security: Security::Tls,
+    };
+    let account = Account {
+        address: ANN.into(),
+        login: Login::Password {
+            username: ANN.into(),
+            imap: nowhere.clone(),
+            smtp: nowhere,
+        },
+    };
+    let port = server.port;
+    let connections = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = connections.clone();
+    engine.start_with(account, move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+            Imap::login(stream, ANN, &Secret::new("secret")).await
+        }
+    });
+    let made = || connections.load(std::sync::atomic::Ordering::SeqCst);
+    // The interface's own view of the store.
+    let store = Store::open(&paths.database()).unwrap();
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}\n{}", server.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let inbox = || store.threads(View::AllInboxes).unwrap();
+    until("first sync", &mut || inbox().len() == 1);
+    std::thread::sleep(Duration::from_millis(700)); // by now it's waiting for news
+
+    runtime
+        .block_on(phone.append("INBOX", &mail(2, None)))
+        .unwrap();
+    until("new mail", &mut || inbox().len() == 2);
+
+    let thread = inbox()[0].thread.clone();
+    store
+        .move_thread(ANN, &thread, View::AllInboxes, Target::Trash)
+        .unwrap();
+    engine.refresh();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(store.waiting().unwrap(), 1, "undo is still possible");
+    assert_eq!(runtime.block_on(on_server(&server, "INBOX", "ALL")), 2);
+    store.release().unwrap();
+    engine.refresh();
+    until("the move", &mut || store.waiting().unwrap() == 0);
+    assert_eq!(runtime.block_on(on_server(&server, "Trash", "ALL")), 1);
+    assert_eq!(made(), 1, "all on one connection");
+
+    // It mustn't be busy while nothing happens, and must come back if it's cut off.
+    std::thread::sleep(Duration::from_millis(500));
+    let helpers = Command::new("doveadm")
+        .arg("-c")
+        .arg(server.dir.join("dovecot.conf"))
+        .args(["kick", ANN])
+        .output()
+        .unwrap();
+    assert!(helpers.status.success(), "{helpers:?}");
+    let mut phone = runtime.block_on(server.connect());
+    runtime
+        .block_on(phone.append("INBOX", &mail(3, None)))
+        .unwrap();
+    engine.refresh();
+    until("reconnecting", &mut || inbox().len() == 2);
+    assert!((2..=3).contains(&made()), "{} connections", made());
 }

@@ -1,13 +1,9 @@
 # Roadmap
 
-Done: sign-in, syncing, unified inbox, conversations, HTML mail, attachments.
+Done: sign-in, syncing, unified inbox, conversations, HTML mail, attachments, archive, delete, move,
+read marks, creating folders, instant new mail.
 
-## Next: acting on mail
-- Archive, delete, mark read and unread, through a saved queue that survives restarts
-- New mail straight away (IMAP IDLE)
-- **Create folders** in a chosen account, including inside another folder
-
-## Then: writing
+## Next: writing
 - Composer, replies, forwarding, signatures, drafts, outbox, contact suggestions, `mailto:` links
 - **Send from any address on a custom domain** (catch-all), without an account for each:
   - Replies come from the address the message was sent to. Check `To` and `Cc` for the account's

@@ -35,7 +35,8 @@ screenshots if given a folder:
 
 `SATCHEL_DATA` keeps everything in that folder and stays off the network and keyring, unless you
 add or remove an account.
-`SATCHEL_OPEN=2` opens the third conversation.
+`SATCHEL_OPEN=2` opens the third conversation. `SATCHEL_SHOW` opens `not-found`,
+`new-folder` or `move`.
 
 ## Where data lives
 

@@ -8,8 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::Result;
 use crate::message::Meta;
 
-const SCHEMA_VERSION: i64 = 1;
-const SCHEMA: &str = "
+/// One entry per version of the database, each building on the last. Only ever add to the end.
+const SCHEMA: [&str; 2] = [
+    "
 CREATE TABLE folders (
     id INTEGER PRIMARY KEY,
     account TEXT NOT NULL,
@@ -61,7 +62,29 @@ CREATE TABLE mentions (
     PRIMARY KEY (account, message_id)
 ) WITHOUT ROWID;
 CREATE INDEX mentions_thread ON mentions (account, thread);
-";
+",
+    "
+-- What you've done that the server doesn't know about yet.
+CREATE TABLE actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder INTEGER NOT NULL REFERENCES folders (id) ON DELETE CASCADE,
+    uid INTEGER NOT NULL,
+    message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    -- seen or unseen; archive, trash or move
+    kind TEXT NOT NULL,
+    target INTEGER REFERENCES folders (id) ON DELETE CASCADE,
+    -- Still waiting in case you press Undo.
+    held INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX actions_location ON actions (folder, uid);
+CREATE INDEX actions_message ON actions (message);
+-- `locations` always matches the server. This is what you should see: the same, without
+-- anything on its way out.
+CREATE VIEW shown AS SELECT folder, uid, message FROM locations l
+    WHERE NOT EXISTS (SELECT 1 FROM actions a WHERE a.folder = l.folder AND a.uid = l.uid
+                      AND a.kind NOT IN ('seen', 'unseen'));
+",
+];
 
 /// Separates the levels of a nested folder's path. No folder name can contain it.
 pub const LEVEL: &str = "\u{1f}";
@@ -134,6 +157,43 @@ pub enum View {
     Folder(i64),
 }
 
+impl View {
+    /// For queries: whether it means every inbox, and otherwise which folder.
+    fn ids(self) -> (bool, i64) {
+        match self {
+            View::AllInboxes => (true, 0),
+            View::Folder(id) => (false, id),
+        }
+    }
+}
+
+/// Where to move mail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The account's archive or trash, created if it doesn't have one.
+    Archive,
+    Trash,
+    Folder(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Seen(bool),
+    Move(Target),
+}
+
+/// Messages in one folder waiting for the same change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub change: Change,
+    pub folder: i64,
+    /// The server's name for the folder.
+    pub name: String,
+    pub uid_validity: Option<u32>,
+    /// `(action, uid)`
+    pub items: Vec<(i64, u32)>,
+}
+
 /// One row of the message list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
@@ -198,9 +258,11 @@ impl Store {
         db.pragma_update(None, "secure_delete", true)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        for step in SCHEMA.iter().skip(version as usize) {
+            tx.execute_batch(step)?;
+        }
+        if version < SCHEMA.len() as i64 {
+            tx.pragma_update(None, "user_version", SCHEMA.len() as i64)?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -238,7 +300,7 @@ impl Store {
             .db
             .prepare_cached(
                 "SELECT id, name, title, role, more,
-                    (SELECT COUNT(*) FROM locations l JOIN messages m ON m.id = l.message
+                    (SELECT COUNT(*) FROM shown l JOIN messages m ON m.id = l.message
                      WHERE l.folder = folders.id AND m.seen = 0)
                  FROM folders WHERE account = ?1",
             )?
@@ -273,6 +335,15 @@ impl Store {
         )?)
     }
 
+    /// Recorded before a folder's first messages, so their numbers can always be checked.
+    pub fn set_uid_validity(&self, folder: i64, uid_validity: Option<u32>) -> Result<()> {
+        self.db.execute(
+            "UPDATE folders SET uid_validity = ?2 WHERE id = ?1",
+            params![folder, uid_validity],
+        )?;
+        Ok(())
+    }
+
     pub fn set_state(&self, folder: i64, state: FolderState, more: bool) -> Result<()> {
         self.db.execute(
             "UPDATE folders SET uid_validity = ?2, uid_next = ?3, modseq = ?4, exist = ?5, more = ?6
@@ -293,6 +364,8 @@ impl Store {
     pub fn reset_folder(&mut self, folder: i64) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM locations WHERE folder = ?1", [folder])?;
+        // The old numbers could now mean different messages.
+        tx.execute("DELETE FROM actions WHERE folder = ?1", [folder])?;
         tx.execute(
             "UPDATE folders SET uid_validity = NULL, uid_next = NULL, modseq = NULL, exist = NULL
              WHERE id = ?1",
@@ -390,14 +463,17 @@ impl Store {
         Ok(())
     }
 
-    /// Updates read and flagged marks, given as `(uid, seen, flagged)`.
+    /// Updates read and flagged marks, given as `(uid, seen, flagged)`. Your own changes win
+    /// until the server has them.
     pub fn set_flags(&mut self, folder: i64, flags: &[(u32, bool, bool)]) -> Result<()> {
         let tx = self.db.transaction()?;
         {
             let mut update = tx.prepare_cached(
                 "UPDATE messages SET seen = ?3, flagged = ?4
                  WHERE id = (SELECT message FROM locations WHERE folder = ?1 AND uid = ?2)
-                   AND (seen != ?3 OR flagged != ?4)",
+                   AND (seen != ?3 OR flagged != ?4)
+                   AND NOT EXISTS (SELECT 1 FROM actions WHERE message = messages.id
+                                   AND kind IN ('seen', 'unseen'))",
             )?;
             for (uid, seen, flagged) in flags {
                 update.execute(params![folder, uid, seen, flagged])?;
@@ -444,10 +520,7 @@ impl Store {
 
     /// Conversations with at least one message in the view, newest first.
     pub fn threads(&self, view: View) -> Result<Vec<Thread>> {
-        let (all, folder) = match view {
-            View::AllInboxes => (true, 0),
-            View::Folder(id) => (false, id),
-        };
+        let (all, folder) = view.ids();
         // With a single MAX(), SQLite takes the other columns from that newest row.
         Ok(self
             .db
@@ -455,8 +528,11 @@ impl Store {
                 "SELECT m.account, m.thread, MAX(m.date), m.subject, m.from_name, m.recipients,
                     m.preview, SUM(m.seen = 0) > 0, SUM(m.attachments) > 0,
                     (SELECT COUNT(*) FROM messages x
-                     WHERE x.account = m.account AND x.thread = m.thread)
-                 FROM locations l JOIN messages m ON m.id = l.message
+                     WHERE x.account = m.account AND x.thread = m.thread
+                       AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                                   WHERE s.message = x.id
+                                     AND (f.role NOT IN ('trash', 'junk') OR f.id = ?2)))
+                 FROM shown l JOIN messages m ON m.id = l.message
                  WHERE l.folder IN (SELECT id FROM folders
                                     WHERE (?1 AND role = 'inbox') OR id = ?2)
                  GROUP BY m.account, m.thread ORDER BY 3 DESC, m.thread",
@@ -478,15 +554,20 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Everything in a conversation, oldest first.
-    pub fn thread(&self, account: &str, thread: &str) -> Result<Vec<StoredMessage>> {
+    /// Everything in a conversation, oldest first. Deleted mail and spam only show up when
+    /// looking in those folders.
+    pub fn thread(&self, account: &str, thread: &str, view: View) -> Result<Vec<StoredMessage>> {
         Ok(self
             .db
             .prepare_cached(
                 "SELECT id, date, subject, from_name, from_address, recipients, preview, seen
-                 FROM messages WHERE account = ?1 AND thread = ?2 ORDER BY date, id",
+                 FROM messages WHERE account = ?1 AND thread = ?2
+                   AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                               WHERE s.message = messages.id
+                                 AND (f.role NOT IN ('trash', 'junk') OR f.id = ?3))
+                 ORDER BY date, id",
             )?
-            .query_map([account, thread], |r| {
+            .query_map(params![account, thread, view.ids().1], |r| {
                 Ok(StoredMessage {
                     id: r.get(0)?,
                     date: r.get(1)?,
@@ -499,6 +580,202 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks a whole conversation read, or its newest message in the view unread. False if
+    /// there was nothing to change.
+    pub fn set_seen(&self, account: &str, thread: &str, view: View, seen: bool) -> Result<bool> {
+        let (all, folder) = view.ids();
+        let tx = self.db.unchecked_transaction()?;
+        let messages: Vec<i64> = if seen {
+            tx.prepare("SELECT id FROM messages WHERE account = ?1 AND thread = ?2 AND seen = 0")?
+                .query_map([account, thread], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            tx.prepare(
+                "SELECT m.id FROM shown l JOIN messages m ON m.id = l.message
+                 JOIN folders f ON f.id = l.folder
+                 WHERE m.account = ?1 AND m.thread = ?2 AND ((?3 AND f.role = 'inbox') OR f.id = ?4)
+                 ORDER BY m.date DESC, m.id DESC LIMIT 1",
+            )?
+            .query_map(params![account, thread, all, folder], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        for message in &messages {
+            tx.execute(
+                "UPDATE messages SET seen = ?2 WHERE id = ?1",
+                params![message, seen],
+            )?;
+            // Only the latest choice matters.
+            tx.execute(
+                "DELETE FROM actions WHERE message = ?1 AND kind IN ('seen', 'unseen')",
+                [message],
+            )?;
+            tx.execute(
+                "INSERT INTO actions (folder, uid, message, kind)
+                 SELECT folder, uid, message, ?2 FROM shown WHERE message = ?1",
+                params![message, if seen { "seen" } else { "unseen" }],
+            )?;
+        }
+        tx.commit()?;
+        Ok(!messages.is_empty())
+    }
+
+    /// Moves the conversation's messages out of the view, leaving any in other folders (such as
+    /// your replies in Sent). Nothing reaches the server until [`Store::release`].
+    pub fn move_thread(
+        &self,
+        account: &str,
+        thread: &str,
+        view: View,
+        target: Target,
+    ) -> Result<bool> {
+        let (all, folder) = view.ids();
+        let (kind, to) = match target {
+            Target::Archive => ("archive", None),
+            Target::Trash => ("trash", None),
+            Target::Folder(id) => ("move", Some(id)),
+        };
+        let moved = self.db.execute(
+            "INSERT INTO actions (folder, uid, message, kind, target, held)
+             SELECT l.folder, l.uid, l.message, ?5, ?6, 1
+             FROM shown l JOIN messages m ON m.id = l.message JOIN folders f ON f.id = l.folder
+             WHERE m.account = ?1 AND m.thread = ?2 AND ((?3 AND f.role = 'inbox') OR f.id = ?4)
+               AND f.id IS NOT ?6",
+            params![account, thread, all, folder, kind, to],
+        )?;
+        Ok(moved > 0)
+    }
+
+    /// Takes back moves that haven't been released.
+    pub fn undo(&self) -> Result<()> {
+        self.db.execute("DELETE FROM actions WHERE held", [])?;
+        Ok(())
+    }
+
+    /// Lets held moves go to the server.
+    pub fn release(&self) -> Result<()> {
+        self.db
+            .execute("UPDATE actions SET held = 0 WHERE held", [])?;
+        Ok(())
+    }
+
+    /// How many changes the servers haven't been told about.
+    pub fn waiting(&self) -> Result<u32> {
+        Ok(self
+            .db
+            .query_row("SELECT COUNT(*) FROM actions", [], |r| r.get(0))?)
+    }
+
+    /// The next changes to send. Read marks go first, because moving gives a message a new number.
+    pub fn next_batch(&self, account: &str) -> Result<Option<Batch>> {
+        let first = self
+            .db
+            .query_row(
+                "SELECT a.folder, a.kind, a.target, f.name, f.uid_validity
+                 FROM actions a JOIN folders f ON f.id = a.folder
+                 WHERE f.account = ?1 AND NOT a.held
+                 ORDER BY a.kind NOT IN ('seen', 'unseen'), a.id LIMIT 1",
+                [account],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<u32>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((folder, kind, target, name, uid_validity)) = first else {
+            return Ok(None);
+        };
+        let change = match (kind.as_str(), target) {
+            ("seen", _) => Change::Seen(true),
+            ("unseen", _) => Change::Seen(false),
+            ("archive", _) => Change::Move(Target::Archive),
+            (_, Some(id)) => Change::Move(Target::Folder(id)),
+            _ => Change::Move(Target::Trash),
+        };
+        let items = self
+            .db
+            .prepare(
+                "SELECT id, uid FROM actions WHERE folder = ?1 AND kind = ?2 AND target IS ?3
+                 AND NOT held ORDER BY id LIMIT 500",
+            )?
+            .query_map(params![folder, kind, target], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(Batch {
+            change,
+            folder,
+            name,
+            uid_validity,
+            items,
+        }))
+    }
+
+    /// Forgets changes the server has made.
+    pub fn finish(&self, batch: &Batch) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for (action, _) in &batch.items {
+            tx.execute("DELETE FROM actions WHERE id = ?1", [action])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Forgets changes the server won't make. The next sync checks the folder in full, so what's
+    /// shown goes back to matching the server.
+    pub fn refused(&self, batch: &Batch) -> Result<()> {
+        self.finish(batch)?;
+        self.db.execute(
+            "UPDATE folders SET modseq = NULL, exist = NULL WHERE id = ?1",
+            [batch.folder],
+        )?;
+        Ok(())
+    }
+
+    /// Records a finished move. `places` says where each message went, if the server told us:
+    /// the target's UIDVALIDITY, then `(old uid, new uid)`.
+    pub fn moved(
+        &self,
+        batch: &Batch,
+        target: i64,
+        places: Option<(u32, Vec<(u32, u32)>)>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        if let Some((uid_validity, uids)) = places {
+            tx.execute(
+                "UPDATE folders SET uid_validity = ?2 WHERE id = ?1 AND uid_validity IS NULL",
+                params![target, uid_validity],
+            )?;
+            for (old, new) in uids {
+                tx.execute(
+                    "INSERT OR REPLACE INTO locations (folder, uid, message)
+                     SELECT f.id, ?4, l.message FROM locations l, folders f
+                     WHERE l.folder = ?1 AND l.uid = ?2 AND f.id = ?3 AND f.uid_validity = ?5",
+                    params![batch.folder, old, target, new, uid_validity],
+                )?;
+            }
+        }
+        for (_, uid) in &batch.items {
+            for table in ["locations", "actions"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE folder = ?1 AND uid = ?2"),
+                    params![batch.folder, uid],
+                )?;
+            }
+        }
+        // Have the next sync look, in case the server kept a copy here, as Gmail can.
+        tx.execute(
+            "UPDATE folders SET exist = NULL WHERE id = ?1",
+            [batch.folder],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn raw(&self, message: i64) -> Result<Option<Vec<u8>>> {
@@ -649,6 +926,80 @@ mod tests {
     }
 
     #[test]
+    fn changes_show_at_once_and_wait_for_the_server() {
+        let (mut s, inbox, work) = store();
+        let all = View::AllInboxes;
+        add(&mut s, inbox, 1, "a", &[]);
+        add(&mut s, inbox, 2, "b", &["a"]);
+        let thread = s.threads(all).unwrap()[0].thread.clone();
+        assert!(s.set_seen(ANN, &thread, all, true).unwrap());
+        assert!(!s.set_seen(ANN, &thread, all, true).unwrap(), "no change");
+        assert!(!s.threads(all).unwrap()[0].unread);
+        // A sync that started earlier still thinks the first is unread.
+        s.set_flags(inbox, &[(1, false, false), (2, true, false)])
+            .unwrap();
+        assert!(!s.threads(all).unwrap()[0].unread);
+
+        // Undo puts everything back, and nothing was ever offered to the server.
+        assert!(s.move_thread(ANN, &thread, all, Target::Archive).unwrap());
+        assert!(s.threads(all).unwrap().is_empty());
+        let batch = s.next_batch(ANN).unwrap().unwrap();
+        assert_eq!(batch.change, Change::Seen(true));
+        assert_eq!(batch.items.len(), 1);
+        s.finish(&batch).unwrap();
+        assert_eq!(s.next_batch(ANN).unwrap(), None);
+        s.undo().unwrap();
+        assert_eq!(s.threads(all).unwrap()[0].count, 2);
+
+        // For real this time.
+        s.move_thread(ANN, &thread, all, Target::Folder(work))
+            .unwrap();
+        s.release().unwrap();
+        let batch = s.next_batch(ANN).unwrap().unwrap();
+        assert_eq!(batch.change, Change::Move(Target::Folder(work)));
+        s.moved(&batch, work, Some((7, vec![(1, 11), (2, 12)])))
+            .unwrap();
+        assert_eq!(s.waiting().unwrap(), 0);
+        assert!(s.threads(all).unwrap().is_empty());
+        assert_eq!(s.threads(View::Folder(work)).unwrap()[0].count, 2);
+        assert_eq!(s.state(work).unwrap().uid_validity, Some(7));
+    }
+
+    #[test]
+    fn deleted_mail_leaves_the_conversation() {
+        let mut s = Store::in_memory().unwrap();
+        let folder = |n: &str, r| (n.to_owned(), n.to_owned(), r);
+        s.set_folders(
+            ANN,
+            &[folder("INBOX", Role::Inbox), folder("Bin", Role::Trash)],
+        )
+        .unwrap();
+        let f = s.folders(ANN).unwrap();
+        add(&mut s, f[1].id, 1, "a", &[]);
+        add(&mut s, f[0].id, 1, "b", &["a"]);
+        let threads = s.threads(View::AllInboxes).unwrap();
+        assert_eq!(threads[0].count, 1);
+        let count = |v| s.thread(ANN, &threads[0].thread, v).unwrap().len();
+        assert_eq!(count(View::AllInboxes), 1);
+        assert_eq!(count(View::Folder(f[1].id)), 2);
+    }
+
+    #[test]
+    fn upgrades_the_first_version() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute(
+            "INSERT INTO folders (account, name, title, role) VALUES ('a', 'INBOX', 'Inbox', 'inbox')",
+            [],
+        )
+        .unwrap();
+        let s = Store::prepare(db).unwrap();
+        assert_eq!(s.folders("a").unwrap().len(), 1);
+        assert_eq!(s.waiting().unwrap(), 0);
+    }
+
+    #[test]
     fn folders_nest_under_their_parents() {
         let mut s = Store::in_memory().unwrap();
         let folder = |path: &str, role| (path.to_owned(), path.replace('>', LEVEL), role);
@@ -699,7 +1050,7 @@ mod tests {
         assert_eq!((threads[1].count, threads[1].date), (3, 3));
         assert_eq!(threads[1].subject, "subject c", "shows the newest message");
         let order: Vec<i64> = s
-            .thread(ANN, &threads[1].thread)
+            .thread(ANN, &threads[1].thread, View::AllInboxes)
             .unwrap()
             .iter()
             .map(|m| m.date)
@@ -742,7 +1093,7 @@ mod tests {
         add(&mut s, inbox, 1, "a", &[]);
         assert!(s.link(ANN, work, 7, "a").unwrap());
         assert!(!s.link(ANN, work, 8, "unknown").unwrap());
-        let id = s.thread(ANN, "a").unwrap()[0].id;
+        let id = s.thread(ANN, "a", View::AllInboxes).unwrap()[0].id;
         s.remove(ANN, inbox, &[1].into()).unwrap();
         assert!(s.raw(id).unwrap().is_some(), "still in the other folder");
         s.remove(ANN, work, &[7].into()).unwrap();

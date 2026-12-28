@@ -6,7 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{glib, pango};
 use satchel_core::message;
-use satchel_core::store::{Store, StoredMessage};
+use satchel_core::store::{Store, StoredMessage, View};
 
 use crate::attachment;
 use crate::list::subject;
@@ -21,7 +21,9 @@ pub struct Reader {
     messages_scroll: gtk::ScrolledWindow,
     from: gtk::Label,
     details: gtk::Label,
-    attachments: gtk::FlowBox,
+    attachments: adw::WrapBox,
+    buttons: gtk::Box,
+    pub move_to: gtk::MenuButton,
     images: gtk::Box,
     body: gtk::Stack,
     text: gtk::TextView,
@@ -58,11 +60,9 @@ impl Reader {
             .propagate_natural_height(true)
             .max_content_height(170)
             .build();
-        let attachments = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(6)
-            .column_spacing(6)
-            .row_spacing(6)
+        let attachments = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
             .build();
 
         let images = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -75,7 +75,6 @@ impl Reader {
         let load = gtk::Button::builder()
             .label("Load Images")
             .tooltip_text("The sender may be able to tell that you opened this")
-            .css_classes(["flat", "caption"])
             .build();
         images.append(&note);
         images.append(&load);
@@ -125,7 +124,32 @@ impl Reader {
         stack.add_named(&open, Some("open"));
 
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        let header = adw::HeaderBar::builder().show_title(false).build();
+        let buttons = gtk::Box::builder().spacing(6).visible(false).build();
+        for (icon, text, action) in [
+            ("satchel-archive-symbolic", "Archive", "win.archive"),
+            ("satchel-trash-symbolic", "Delete", "win.delete"),
+            (
+                "satchel-unread-symbolic",
+                "Mark as Unread",
+                "win.mark-unread",
+            ),
+        ] {
+            buttons.append(
+                &gtk::Button::builder()
+                    .icon_name(icon)
+                    .tooltip_text(text)
+                    .action_name(action)
+                    .build(),
+            );
+        }
+        let move_to = gtk::MenuButton::builder()
+            .icon_name("satchel-folder-symbolic")
+            .tooltip_text("Move to Folder")
+            .build();
+        buttons.append(&move_to);
+        header.pack_start(&buttons);
+        view.add_top_bar(&header);
         view.set_content(Some(&stack));
 
         let reader = Rc::new(Self {
@@ -138,6 +162,8 @@ impl Reader {
             from,
             details,
             attachments,
+            buttons,
+            move_to,
             images,
             body,
             text,
@@ -169,6 +195,7 @@ impl Reader {
     }
 
     pub fn clear(&self) {
+        self.buttons.set_visible(false);
         self.stack.set_visible_child_name("empty");
         self.web.clear();
         self.shown.take();
@@ -178,8 +205,8 @@ impl Reader {
 
     /// Shows a conversation, starting at its newest message. If it's already open, only new
     /// messages are added, and the one being read stays put.
-    pub fn show(&self, account: &str, thread: &str) {
-        let list = self.store.thread(account, thread).unwrap_or_default();
+    pub fn show(&self, account: &str, thread: &str, view: View) {
+        let list = self.store.thread(account, thread, view).unwrap_or_default();
         let Some(newest) = list.last().cloned() else {
             return self.clear();
         };
@@ -206,6 +233,7 @@ impl Reader {
         let message = list[choose].clone();
         self.shown.replace(list);
         self.stack.set_visible_child_name("open");
+        self.buttons.set_visible(true);
         self.messages
             .select_row(self.messages.row_at_index(choose as i32).as_ref());
         self.scroll_to_chosen();

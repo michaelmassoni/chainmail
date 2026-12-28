@@ -1,6 +1,7 @@
 //! Satchel's mail engine. Nothing in here knows about GTK.
 
 pub mod accounts;
+pub mod actions;
 pub mod autoconfig;
 pub mod engine;
 pub mod error;

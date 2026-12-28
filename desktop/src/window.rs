@@ -11,40 +11,44 @@ use gtk::{gio, glib, gsk};
 use satchel_core::Result;
 use satchel_core::accounts::{Account, Paths};
 use satchel_core::engine::{Engine, Event, Status};
-use satchel_core::store::{Folder, Role, Store, View};
+use satchel_core::store::{Folder, Role, Store, Target, View};
 
 use crate::list::{Item, List};
 use crate::reader::Reader;
 use crate::setup;
-use crate::sidebar::Sidebar;
+use crate::sidebar::{Choice, Sidebar};
 
 pub struct App {
     pub window: adw::ApplicationWindow,
     pub engine: RefCell<Engine>,
     pub accounts: RefCell<Vec<Account>>,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
-    demo: bool,
+    pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
-    store: Rc<Store>,
-    view: Cell<View>,
+    pub store: Rc<Store>,
+    pub view: Cell<View>,
     status: RefCell<BTreeMap<String, Status>>,
     refresh_due: Cell<bool>,
     /// Set while the list is being rebuilt, when selection changes aren't the user's doing.
     updating: Cell<bool>,
-    open: RefCell<Option<(String, String)>>,
+    /// The open conversation, as `(account, thread)`.
+    pub open: RefCell<Option<(String, String)>>,
     outer: adw::OverlaySplitView,
-    panes: adw::NavigationSplitView,
+    pub panes: adw::NavigationSplitView,
+    pub toasts: adw::ToastOverlay,
+    /// The message offering to undo the last move.
+    pub undo: RefCell<Option<adw::Toast>>,
     list_page: adw::NavigationPage,
     list_stack: gtk::Stack,
     empty: adw::StatusPage,
     banner: adw::Banner,
     spinner: adw::Spinner,
     sidebar: Sidebar,
-    list: List,
-    reader: Rc<Reader>,
+    pub list: List,
+    pub reader: Rc<Reader>,
 }
 
-pub fn open(app: &adw::Application, started: Instant) -> Result<()> {
+pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
     let demo = std::env::var_os("SATCHEL_DATA");
     let paths = match &demo {
         Some(dir) => Paths::new(Path::new(dir).join("config"), Path::new(dir).join("data"))?,
@@ -61,9 +65,13 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<()> {
         let chosen = weak.clone();
         let sidebar = Sidebar::new(
             paths.load_collapsed(),
-            move |view| {
-                if let Some(this) = chosen.upgrade() {
-                    this.show_view(view);
+            move |choice| {
+                let Some(this) = chosen.upgrade() else { return };
+                match choice {
+                    Choice::Show(view) => this.show_view(view),
+                    Choice::NewFolder { account, inside } => {
+                        this.new_folder(Some(account), inside);
+                    }
                 }
             },
             // If this can't be saved, the account is simply shown again next time.
@@ -84,6 +92,11 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<()> {
             let Some(this) = weak.upgrade() else { return };
             match event {
                 Event::Changed(_) => this.refresh_soon(),
+                Event::Problem(why) => {
+                    this.toasts
+                        .add_toast(adw::Toast::builder().title(&why).build());
+                    this.refresh_soon();
+                }
                 Event::Status(account, status) => {
                     this.status.borrow_mut().insert(account, status);
                     this.show_status();
@@ -100,7 +113,7 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<()> {
     // The window keeps the app state alive, and lets go of it when it closes.
     let keep = RefCell::new(Some(this.clone()));
     this.window.connect_destroy(move |_| drop(keep.take()));
-    Ok(())
+    Ok(this)
 }
 
 fn build(
@@ -114,6 +127,7 @@ fn build(
     let menu = gio::Menu::new();
     menu.append(Some("Check for Mail"), Some("win.refresh"));
     let section = gio::Menu::new();
+    menu.append(Some("New Folder…"), Some("win.new-folder"));
     section.append(Some("Add Account…"), Some("win.add-account"));
     section.append(Some("Accounts…"), Some("win.accounts"));
     menu.append_section(None, &section);
@@ -145,7 +159,7 @@ fn build(
     let header = adw::HeaderBar::new();
     header.pack_start(
         &gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
+            .icon_name("satchel-sidebar-symbolic")
             .tooltip_text("Show Sidebar (F9)")
             .action_name("win.toggle-sidebar")
             .build(),
@@ -170,6 +184,8 @@ fn build(
         .sidebar(&page(&side_header, &sidebar.widget))
         .content(&panes)
         .build();
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&outer));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Satchel")
@@ -177,7 +193,7 @@ fn build(
         .default_height(720)
         .width_request(360)
         .height_request(300)
-        .content(&outer)
+        .content(&toasts)
         .build();
 
     // Medium: the sidebar slides over the mail. Narrow: one pane at a time as well.
@@ -208,6 +224,8 @@ fn build(
         open: RefCell::default(),
         outer,
         panes,
+        toasts,
+        undo: RefCell::default(),
         list_page,
         list_stack,
         empty,
@@ -233,7 +251,7 @@ impl App {
             &self.outer,
             "show-sidebar",
         ));
-        let action = |name: &str, run: fn(&Rc<App>)| {
+        let action = |name: &str, run: fn(&Rc<Self>)| {
             let action = gio::SimpleAction::new(name, None);
             let weak = Rc::downgrade(self);
             action.connect_activate(move |_, _| {
@@ -246,6 +264,11 @@ impl App {
         action("refresh", |this| this.engine.borrow().refresh());
         action("add-account", |this| setup::open(this, None));
         action("accounts", setup::manage);
+        action("archive", |this| this.move_open(Target::Archive));
+        action("delete", |this| this.move_open(Target::Trash));
+        action("mark-unread", App::mark_unread);
+        action("new-folder", |this| this.new_folder(None, None));
+        self.connect_actions();
 
         let weak = Rc::downgrade(self);
         self.list.selection.connect_selected_notify(move |_| {
@@ -291,7 +314,7 @@ impl App {
         });
     }
 
-    fn folders(&self) -> Vec<(String, Vec<Folder>)> {
+    pub fn folders(&self) -> Vec<(String, Vec<Folder>)> {
         let accounts = self.accounts.borrow();
         accounts
             .iter()
@@ -324,7 +347,7 @@ impl App {
     }
 
     /// Changes arrive in bursts while syncing, so redraw at most ten times a second.
-    fn refresh_soon(self: &Rc<Self>) {
+    pub fn refresh_soon(self: &Rc<Self>) {
         if self.refresh_due.replace(true) {
             return;
         }
@@ -338,7 +361,7 @@ impl App {
     }
 
     /// Brings the whole window in line with the store.
-    fn refresh(&self) {
+    pub fn refresh(&self) {
         let folders = self.folders();
         let all: Vec<&Folder> = folders.iter().flat_map(|(_, f)| f).collect();
         let current = match self.view.get() {
@@ -348,6 +371,7 @@ impl App {
         if current.is_none() {
             self.view.set(View::AllInboxes); // the folder may have been deleted elsewhere
         }
+        self.allow_actions(current);
         self.list_page
             .set_title(current.map_or("All Inboxes", |f| &f.title));
         let outgoing = current.is_some_and(|f| matches!(f.role, Role::Sent | Role::Drafts));
@@ -379,7 +403,7 @@ impl App {
         let open = self.open.borrow().clone();
         if let Some((account, thread)) = open {
             if self.list.selected().is_some() {
-                self.reader.show(&account, &thread);
+                self.reader.show(&account, &thread, self.view.get());
             } else {
                 // It has left this folder, for example because it was archived on a phone.
                 self.open.take();
@@ -391,7 +415,7 @@ impl App {
     }
 
     fn show_empty(&self, no_accounts: bool) {
-        self.empty.set_icon_name(Some("mail-unread-symbolic"));
+        self.empty.set_icon_name(Some("satchel-inbox-symbolic"));
         if !no_accounts {
             self.empty.set_title("No Messages");
             self.empty.set_child(gtk::Widget::NONE);
@@ -408,7 +432,7 @@ impl App {
         }
     }
 
-    fn open_selected(&self) {
+    fn open_selected(self: &Rc<Self>) {
         let Some(thread) = self.list.selected() else {
             // In a narrow window the message stays loaded, ready to slide away.
             if !self.panes.is_collapsed() {
@@ -419,8 +443,10 @@ impl App {
         };
         self.open
             .replace(Some((thread.account.clone(), thread.thread.clone())));
-        self.reader.show(&thread.account, &thread.thread);
+        self.reader
+            .show(&thread.account, &thread.thread, self.view.get());
         self.panes.set_show_content(true);
+        self.mark_read(&thread.account, &thread.thread);
     }
 
     fn load_older(&self) {
@@ -504,7 +530,7 @@ impl App {
         });
     }
 
-    fn alert(&self, title: &str, text: &str) {
+    pub fn alert(&self, title: &str, text: &str) {
         let dialog = adw::AlertDialog::new(Some(title), Some(text));
         dialog.add_response("close", "Close");
         dialog.present(Some(&self.window));
@@ -513,7 +539,8 @@ impl App {
 
 /// `SATCHEL_EXIT_ON_READY=1` prints the time to the first frame and quits.
 /// `SATCHEL_SCREENSHOT=file.png` saves the window and quits. `SATCHEL_OPEN=2` first opens the
-/// third conversation, and `SATCHEL_SETUP=1` the server settings.
+/// third conversation, and `SATCHEL_SHOW` opens `not-found`, `new-folder` or
+/// `move`.
 fn debug_run(app: &Rc<App>, started: Instant) {
     let shot = std::env::var_os("SATCHEL_SCREENSHOT");
     if shot.is_none() && std::env::var_os("SATCHEL_EXIT_ON_READY").is_none() {
@@ -525,24 +552,39 @@ fn debug_run(app: &Rc<App>, started: Instant) {
     {
         app.list.selection.set_selected(n);
     }
-    if std::env::var_os("SATCHEL_SETUP").is_some() {
-        setup::preview_not_found(app);
+    match std::env::var("SATCHEL_SHOW").as_deref() {
+        Ok("not-found") => setup::preview_not_found(app),
+        Ok("new-folder") => app.new_folder(None, None),
+        Ok("move") => {
+            let weak = Rc::downgrade(app);
+            glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.reader.move_to.popup();
+                }
+            });
+        }
+        _ => {}
     }
+    let move_to = app.reader.move_to.clone();
     app.window.connect_map(move |window| {
         let clock = window.frame_clock().expect("mapped window");
-        let (window, shot) = (window.clone(), shot.clone());
+        let (window, shot, move_to) = (window.clone(), shot.clone(), move_to.clone());
         let done = Cell::new(false);
         clock.connect_after_paint(move |_| {
             if done.replace(true) {
                 return;
             }
             println!("first frame: {} ms", started.elapsed().as_millis());
-            let (window, shot) = (window.clone(), shot.clone());
+            let (window, shot, move_to) = (window.clone(), shot.clone(), move_to.clone());
             // Let icons, animations and HTML settle before a screenshot.
             let wait = Duration::from_millis(if shot.is_some() { 2500 } else { 0 });
             glib::timeout_add_local_once(wait, move || {
                 if let Some(path) = shot {
-                    save(&window, Path::new(&path));
+                    // A popover is a surface of its own, so the window's picture lacks it.
+                    match move_to.popover().filter(|p| p.is_visible()) {
+                        Some(popover) => save(&popover, Path::new(&path)),
+                        None => save(&window, Path::new(&path)),
+                    }
                 }
                 window.destroy(); // closing would only dismiss an open dialog
             });
@@ -550,7 +592,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
     });
 }
 
-fn save(window: &adw::ApplicationWindow, path: &Path) {
+fn save(window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>), path: &Path) {
     let (width, height) = (window.width(), window.height());
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();

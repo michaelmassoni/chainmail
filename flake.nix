@@ -18,7 +18,7 @@
         cargoLock.lockFile = ./Cargo.lock;
         cargoBuildFlags = [ "-p" "satchel" ];
         doCheck = false; # tests run in the dev shell
-        nativeBuildInputs = with pkgs; [ pkg-config wrapGAppsHook4 ];
+        nativeBuildInputs = with pkgs; [ pkg-config glib wrapGAppsHook4 ];
         # nixpkgs links these from the system instead of using the crates' bundled copies.
         buildInputs = libs ++ [ pkgs.aws-lc pkgs.sqlite ];
         postInstall = ''

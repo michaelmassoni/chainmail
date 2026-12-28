@@ -1,3 +1,4 @@
+mod actions;
 mod attachment;
 mod desktop;
 mod list;
@@ -24,10 +25,11 @@ const CSS: &str = "
 .account-2 { background: @purple_3; }
 .account-3 { background: @red_3; }
 .reader-text { background: none; }
+.toggle-folders { min-width: 22px; min-height: 22px; padding: 0; margin: -4px 0; }
 .link-hint { padding: 4px 10px; border-radius: 0 8px 0 0; }
 ";
 
-fn main() -> glib::ExitCode {
+fn main() {
     let started = Instant::now();
     desktop::before_gtk_init();
 
@@ -39,8 +41,13 @@ fn main() -> glib::ExitCode {
     ]
     .iter()
     .any(|v| std::env::var_os(v).is_some());
+    let icons = include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource"));
+    gio::resources_register(
+        &gio::Resource::from_data(&glib::Bytes::from_static(icons)).expect("built with the app"),
+    );
     let app = adw::Application::builder()
         .application_id(APP_ID)
+        .resource_base_path("/io/github/michaelmassoni/Satchel")
         .flags(if debug_run {
             gio::ApplicationFlags::NON_UNIQUE
         } else {
@@ -77,5 +84,16 @@ fn main() -> glib::ExitCode {
             dialog.present(Some(&window));
         }
     });
-    app.run()
+    let code = app.run();
+    leave(code.get().into());
+}
+
+/// Exits without running libraries' own exit handlers. WebKitGTK 2.54 sometimes aborts in its
+/// one, after HTML mail has been shown, leaving a crash report. The window has closed the store
+/// by now, and every change was already on disk.
+#[allow(unsafe_code)]
+fn leave(code: i32) -> ! {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // SAFETY: `_exit` has no preconditions and never returns.
+    unsafe { libc::_exit(code) }
 }

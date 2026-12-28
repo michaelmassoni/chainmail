@@ -46,10 +46,22 @@ shots() {
   shot "$1/thread" 1100x760 0
   shot "$1/html" 1100x760 2
   shot "$1/narrow" 420x720 9999
-  shot "$1/not-found" 1100x760 9999 SATCHEL_SETUP=1
-  printf '["ann.example@gmail.com"]' > "$tmp/demo/data/collapsed.json"
+  shot "$1/not-found" 1100x760 9999 SATCHEL_SHOW=not-found
+  shot "$1/new-folder" 1100x760 9999 SATCHEL_SHOW=new-folder
+  shot "$1/move" 1100x760 0 SATCHEL_SHOW=move
+  printf '["ann@example.org\\u001fPersonal","ann.example@gmail.com"]' > "$tmp/demo/data/collapsed.json"
   shot "$1/attachment" 1100x760 1
 }
+cargo build -q -p satchel-core --example demo
 if [ $# -gt 0 ]; then shots "$(realpath "$1")" & shots=$!; else shots=; fi
-cargo test -p satchel -- --include-ignored
+cargo run -q -p satchel-core --example demo -- "$tmp/test" 20
+status=0
+SATCHEL_DATA="$tmp/test" cargo test -p satchel -- --include-ignored > "$tmp/tests.log" 2>&1 || status=$?
+cat "$tmp/tests.log"
+# WebKitGTK 2.54 sometimes aborts while the test program exits, after every test has passed. The
+# app avoids this (see `leave` in main.rs) but the test runner can't. Anything else is a failure.
+if [ "$status" -ne 0 ]; then
+  grep -q '^test result: ok\.' "$tmp/tests.log" && grep -q 'signal: 6' "$tmp/tests.log" || exit "$status"
+  echo "note: WebKit aborted on exit, after all tests passed"
+fi
 [ -z "$shots" ] || wait "$shots"

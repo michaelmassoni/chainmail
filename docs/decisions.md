@@ -12,7 +12,8 @@
 - **Google endpoints are fixed in code**, not read from the client file, so a tampered file
   can't send tokens elsewhere.
 - **TLS** uses rustls with `aws-lc-rs` and the system's certificates.
-- **Icons** are Adwaita's, not the system theme: loading Papirus slows startup (measured in
+- **Icons** are Adwaita's plus a few newer ones from GNOME's Icon Development Kit, built into the
+  app (`desktop/data/symbolic`). They don't come from the system theme: loading Papirus slows startup (measured in
   Jotdown, see `desktop/src/desktop.rs`).
 - **Reading pane:** a conversation is a short list of its messages above the chosen one, rather
   than every message stacked in one long page. Stacking web views needs scripts to measure their
@@ -33,3 +34,16 @@
   the top even if the server nests them.
 - **Server lookup** also asks the provider named in the domain's mail (MX) records, skipping
   shared endings such as `co.uk`.
+- **Changes wait in a queue** (`actions` table) until the server confirms them. `locations` always
+  mirrors the server; the `shown` view hides what's on its way out. If the server refuses, the
+  queue entry is dropped and the message reappears with an explanation.
+- **Undo** holds a move back for five seconds, so undoing never needs the server. Only the latest
+  move can be undone. Closing the window sends it straight away.
+- **Archive, delete and move** act on a conversation's messages in the folder being shown. Your
+  replies in Sent stay there. Archive is only for inboxes, since on Gmail archiving from a label
+  would remove the label.
+- **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with
+  neither `MOVE` nor `UIDPLUS` can't move mail safely, so Satchel refuses.
+- **Opening a conversation marks all of it read.** Mark as Unread applies to its newest message.
+- **Deleted mail and spam** don't show up in conversations outside those folders.
+- **New mail** arrives through `IDLE` on the inbox. Other folders are checked every five minutes.

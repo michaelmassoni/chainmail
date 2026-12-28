@@ -29,6 +29,11 @@ pub enum Error {
     Tls(String),
     #[error("IMAP error: {0}")]
     Imap(#[from] async_imap::error::Error),
+    /// The connection is fine, but the server won't do this.
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    BadFolderName(&'static str),
     #[error("SMTP error: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
     #[error("local storage error: {0}")]
@@ -37,4 +42,15 @@ pub enum Error {
     Settings(String),
     #[error("keyring error: {0}")]
     Keyring(#[from] oo7::Error),
+}
+
+impl Error {
+    /// The server understood and said no, so asking again won't help.
+    pub fn is_refusal(&self) -> bool {
+        use async_imap::error::Error as Imap;
+        matches!(
+            self,
+            Self::Refused(_) | Self::Imap(Imap::No(_) | Imap::Bad(_))
+        )
+    }
 }

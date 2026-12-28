@@ -54,7 +54,7 @@ pub fn button(store: &Rc<Store>, message: i64, a: &Attachment) -> adw::SplitButt
     let button = adw::SplitButton::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("mail-attachment-symbolic")
+                .icon_name("satchel-attachment-symbolic")
                 .label(format!("{} ({})", a.name, glib::format_size(a.size as u64)))
                 .can_shrink(true)
                 .build(),
@@ -254,7 +254,7 @@ mod tests {
         };
         store.add("ann", folder, &new).unwrap();
         let thread = &store.threads(View::Folder(folder)).unwrap()[0].thread;
-        let id = store.thread("ann", thread).unwrap()[0].id;
+        let id = store.thread("ann", thread, View::AllInboxes).unwrap()[0].id;
         let attachments = message::body(raw.as_bytes()).attachments;
         let button = button(&Rc::new(store), id, &attachments[0]);
         let window = gtk::Window::builder().child(&button).build();
