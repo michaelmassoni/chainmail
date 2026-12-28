@@ -63,6 +63,9 @@ CREATE TABLE mentions (
 CREATE INDEX mentions_thread ON mentions (account, thread);
 ";
 
+/// Separates the levels of a nested folder's path. No folder name can contain it.
+pub const LEVEL: &str = "\u{1f}";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     Inbox,
@@ -108,6 +111,8 @@ pub struct Folder {
     /// The server's name for it, exactly as sent.
     pub name: String,
     pub title: String,
+    /// How far to indent it: 0 at the top, 1 inside another folder, and so on.
+    pub depth: u32,
     pub role: Role,
     pub unread: u32,
     /// There is older mail on the server that isn't stored here.
@@ -201,6 +206,7 @@ impl Store {
         Ok(Self { db })
     }
 
+    /// Takes `(server name, path, role)`, with [`LEVEL`] between the path's levels.
     /// Makes the stored folders match the server's list, dropping any that have gone.
     pub fn set_folders(&mut self, account: &str, list: &[(String, String, Role)]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -225,9 +231,10 @@ impl Store {
         Ok(())
     }
 
-    /// Folders in display order: the usual ones first, then the rest by name.
+    /// Folders in display order: the usual ones first, then the rest by name, with nested
+    /// folders straight after the one they're in.
     pub fn folders(&self, account: &str) -> Result<Vec<Folder>> {
-        let mut folders = self
+        let folders = self
             .db
             .prepare_cached(
                 "SELECT id, name, title, role, more,
@@ -241,14 +248,14 @@ impl Store {
                     account: account.to_owned(),
                     name: r.get(1)?,
                     title: r.get(2)?,
+                    depth: 0,
                     role: Role::from_id(&r.get::<_, String>(3)?),
                     more: r.get(4)?,
                     unread: r.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        folders.sort_by_cached_key(|f| (f.role, f.title.to_lowercase()));
-        Ok(folders)
+        Ok(arrange(folders))
     }
 
     pub fn state(&self, folder: i64) -> Result<FolderState> {
@@ -504,6 +511,56 @@ impl Store {
     }
 }
 
+/// Puts folders in display order and works out their nesting. A folder whose parent isn't in the
+/// list keeps the missing part in its title.
+fn arrange(folders: Vec<Folder>) -> Vec<Folder> {
+    let paths: Vec<Vec<String>> = folders
+        .iter()
+        .map(|f| f.title.split(LEVEL).map(str::to_owned).collect())
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); folders.len()];
+    let mut top = Vec::new();
+    let mut titles = Vec::new();
+    for (n, path) in paths.iter().enumerate() {
+        // The usual folders always go at the top, wherever the server keeps them.
+        let special = folders[n].role != Role::Other;
+        let parent = (1..path.len())
+            .rev()
+            .filter(|_| !special)
+            .find_map(|len| Some((paths.iter().position(|p| *p == path[..len])?, len)));
+        match parent {
+            Some((parent, _)) => children[parent].push(n),
+            None => top.push(n),
+        }
+        let skip = if special {
+            path.len() - 1
+        } else {
+            parent.map_or(0, |(_, len)| len)
+        };
+        titles.push(path[skip..].join("/"));
+    }
+    let sort = |list: &mut Vec<usize>| {
+        list.sort_by_cached_key(|n| (folders[*n].role, titles[*n].to_lowercase()));
+        list.reverse(); // the next one to show is popped off the end
+    };
+    children.iter_mut().for_each(sort);
+    sort(&mut top);
+    let mut waiting: Vec<(usize, u32)> = top.into_iter().map(|n| (n, 0)).collect();
+    let mut order = Vec::new();
+    while let Some((n, depth)) = waiting.pop() {
+        order.push((n, depth));
+        waiting.extend(children[n].iter().map(|c| (*c, depth + 1)));
+    }
+    order
+        .into_iter()
+        .map(|(n, depth)| Folder {
+            title: titles[n].clone(),
+            depth,
+            ..folders[n].clone()
+        })
+        .collect()
+}
+
 fn drop_orphans(tx: &Transaction<'_>, account: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM messages WHERE account = ?1
@@ -589,6 +646,43 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn folders_nest_under_their_parents() {
+        let mut s = Store::in_memory().unwrap();
+        let folder = |path: &str, role| (path.to_owned(), path.replace('>', LEVEL), role);
+        s.set_folders(
+            ANN,
+            &[
+                folder("Personal>Medical", Role::Other),
+                folder("Personal-old", Role::Other),
+                folder("Inbox", Role::Inbox),
+                folder("Personal", Role::Other),
+                folder("Missing>Child", Role::Other),
+                folder("Personal>House>Bills", Role::Other),
+                folder("Inbox>Sent", Role::Sent),
+            ],
+        )
+        .unwrap();
+        let shown: Vec<_> = s
+            .folders(ANN)
+            .unwrap()
+            .into_iter()
+            .map(|f| format!("{}{}", "  ".repeat(f.depth as usize), f.title))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Inbox",
+                "Sent",
+                "Missing/Child",
+                "Personal",
+                "  House/Bills",
+                "  Medical",
+                "Personal-old",
+            ]
+        );
     }
 
     #[test]

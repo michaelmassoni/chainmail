@@ -1,3 +1,4 @@
+mod attachment;
 mod desktop;
 mod list;
 mod reader;
@@ -47,7 +48,10 @@ fn main() -> glib::ExitCode {
         })
         .build();
 
-    app.connect_startup(|app| {
+    app.connect_startup(move |app| {
+        if !debug_run {
+            attachment::clear_opened();
+        }
         desktop::apply_settings();
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);

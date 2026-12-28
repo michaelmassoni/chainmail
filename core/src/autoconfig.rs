@@ -18,7 +18,8 @@ pub struct Found {
     pub smtp: Server,
 }
 
-/// Tries the domain's own settings, then DNS records, then Mozilla's public list. Mozilla is
+/// Tries the domain's own settings, then DNS records, then its mail provider's
+/// settings, then Mozilla's public list. Mozilla is
 /// sent only a domain, never the address. `None` means the user has to type the servers in.
 pub async fn find(address: &str) -> Option<Found> {
     let (_, domain) = address.rsplit_once('@')?;
@@ -29,32 +30,61 @@ pub async fn find(address: &str) -> Option<Found> {
         .https_only(true)
         .build()
         .ok()?;
+    if let Some(found) = published(&http, &domain, address).await {
+        return Some(found);
+    }
+    if let Some(found) = from_srv(address, &domain).await {
+        return Some(found);
+    }
+    let mail_host = lowest(&lookup(&domain, RecordType::MX).await, 2).unwrap_or_default();
+    from_provider(&http, &domain, &mail_host, address).await
+}
+
+/// A custom domain rarely has settings of its own, but whoever runs its mail server often does.
+async fn from_provider(
+    http: &reqwest::Client,
+    domain: &str,
+    mail_host: &str,
+    address: &str,
+) -> Option<Found> {
+    let mut domains = provider_domains(mail_host);
+    domains.retain(|d| d != domain);
+    for provider in &domains {
+        if let Some(found) = published(http, provider, address).await {
+            return Some(found);
+        }
+    }
+    domains.insert(0, domain.to_owned());
+    for domain in domains {
+        let url = format!("https://autoconfig.thunderbird.net/v1.1/{domain}");
+        if let Some(found) = fetch(http, &url, address).await {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The domains a mail server's name could belong to, most specific first. Shared endings such as
+/// `co.uk` are left out: a stranger could own `autoconfig.co.uk`.
+fn provider_domains(host: &str) -> Vec<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    [3, 2]
+        .into_iter()
+        .filter(|keep| labels.len() >= *keep)
+        .map(|keep| &labels[labels.len() - keep..])
+        .filter(|d| !(d.len() == 2 && d[0].len() <= 3 && d[1].len() == 2))
+        .map(|d| d.join("."))
+        .collect()
+}
+
+/// Settings a domain publishes about itself.
+async fn published(http: &reqwest::Client, domain: &str, address: &str) -> Option<Found> {
     let own = [
         format!("https://autoconfig.{domain}/mail/config-v1.1.xml"),
         format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
     ];
     for url in own {
-        if let Some(found) = fetch(&http, &url, address).await {
-            return Some(found);
-        }
-    }
-    if let Some(found) = from_srv(address, &domain).await {
-        return Some(found);
-    }
-    // A custom domain is rarely listed itself, but whoever runs its mail server often is.
-    let mut domains = vec![domain.clone()];
-    if let Some(host) = lowest(&lookup(&domain, RecordType::MX).await, 2) {
-        let labels: Vec<&str> = host.split('.').collect();
-        for keep in [3, 2] {
-            if labels.len() >= keep {
-                domains.push(labels[labels.len() - keep..].join("."));
-            }
-        }
-    }
-    domains.dedup();
-    for domain in domains {
-        let url = format!("https://autoconfig.thunderbird.net/v1.1/{domain}");
-        if let Some(found) = fetch(&http, &url, address).await {
+        if let Some(found) = fetch(http, &url, address).await {
             return Some(found);
         }
     }
@@ -120,10 +150,12 @@ async fn from_srv(address: &str, domain: &str) -> Option<Found> {
         let record = records
             .iter()
             .find(|r| r[3].trim_end_matches('.') == host)?;
+        let port = record[2].parse().ok()?;
         Some(Server {
             host,
-            port: record[2].parse().ok()?,
-            security,
+            port,
+            // Some providers list their TLS port under the STARTTLS name.
+            security: if port == 465 { Security::Tls } else { security },
         })
     };
     let imap = server("imaps", Security::Tls).await?;
@@ -201,6 +233,32 @@ mod tests {
             "<socketType>plain</socketType>",
         );
         assert_eq!(parse(&xml, "ann@example.org"), None);
+    }
+
+    #[test]
+    fn provider_domains_skip_shared_endings() {
+        assert_eq!(
+            provider_domains("in.mailserver.purelymail.com"),
+            ["mailserver.purelymail.com", "purelymail.com"]
+        );
+        assert_eq!(provider_domains("mx.example.co.uk"), ["example.co.uk"]);
+        assert!(provider_domains("").is_empty());
+    }
+
+    /// A custom domain hosted by Purelymail, which Mozilla's list doesn't know.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn asks_the_provider_behind_a_custom_domain() {
+        tls::init();
+        let http = reqwest::Client::builder().https_only(true).build().unwrap();
+        let mx = lookup("purelymail.com", RecordType::MX).await;
+        let host = lowest(&mx, 2).unwrap();
+        let found = from_provider(&http, "custom.invalid", &host, "ann@custom.invalid")
+            .await
+            .unwrap();
+        assert_eq!(found.imap.host, "imap.purelymail.com");
+        assert_eq!(found.smtp.host, "smtp.purelymail.com");
+        assert_eq!(found.username, "ann@custom.invalid");
     }
 
     /// Looks up real providers, by their public domains only.

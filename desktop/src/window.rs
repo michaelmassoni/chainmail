@@ -59,11 +59,16 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<()> {
 
     let this = Rc::new_cyclic(|weak: &std::rc::Weak<App>| {
         let chosen = weak.clone();
-        let sidebar = Sidebar::new(move |view| {
-            if let Some(this) = chosen.upgrade() {
-                this.show_view(view);
-            }
-        });
+        let sidebar = Sidebar::new(
+            paths.load_collapsed(),
+            move |view| {
+                if let Some(this) = chosen.upgrade() {
+                    this.show_view(view);
+                }
+            },
+            // If this can't be saved, the account is simply shown again next time.
+            move |collapsed| drop(paths.save_collapsed(collapsed)),
+        );
         build(app, engine, accounts, store, sidebar, demo.is_some())
     });
     this.connect();
@@ -452,12 +457,12 @@ impl App {
         });
         if let Some(account) = broken {
             let text = format!("Sign in again to {}", account.address);
-            self.banner.set_title(&glib::markup_escape_text(&text));
+            self.banner.set_title(&text);
             self.banner.set_button_label(Some("Sign In"));
             self.banner.set_revealed(true);
         } else if let Some((id, why)) = offline {
             let text = format!("Can't update {id}: {why}");
-            self.banner.set_title(&glib::markup_escape_text(&text));
+            self.banner.set_title(&text);
             self.banner.set_button_label(Some("Try Now"));
             self.banner.set_revealed(true);
         } else if !status.values().any(|s| *s == Status::Syncing) {
@@ -508,7 +513,7 @@ impl App {
 
 /// `SATCHEL_EXIT_ON_READY=1` prints the time to the first frame and quits.
 /// `SATCHEL_SCREENSHOT=file.png` saves the window and quits. `SATCHEL_OPEN=2` first opens the
-/// third conversation.
+/// third conversation, and `SATCHEL_SETUP=1` the server settings.
 fn debug_run(app: &Rc<App>, started: Instant) {
     let shot = std::env::var_os("SATCHEL_SCREENSHOT");
     if shot.is_none() && std::env::var_os("SATCHEL_EXIT_ON_READY").is_none() {
@@ -519,6 +524,9 @@ fn debug_run(app: &Rc<App>, started: Instant) {
         .and_then(|n| n.parse().ok())
     {
         app.list.selection.set_selected(n);
+    }
+    if std::env::var_os("SATCHEL_SETUP").is_some() {
+        setup::preview_not_found(app);
     }
     app.window.connect_map(move |window| {
         let clock = window.frame_clock().expect("mapped window");
@@ -536,7 +544,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
                 if let Some(path) = shot {
                     save(&window, Path::new(&path));
                 }
-                window.close();
+                window.destroy(); // closing would only dismiss an open dialog
             });
         });
     });

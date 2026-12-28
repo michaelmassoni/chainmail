@@ -34,7 +34,7 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        nativeBuildInputs = with pkgs; [ pkg-config cargo rustc clippy rustfmt wrapGAppsHook4 dovecot ];
+        nativeBuildInputs = with pkgs; [ pkg-config cargo rustc clippy rustfmt wrapGAppsHook4 dovecot weston ];
         buildInputs = libs;
         shellHook = ''
           export XDG_DATA_DIRS=${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}:$XDG_DATA_DIRS

@@ -27,3 +27,9 @@
 - **Server lookup** results are shown before the password is sent, since DNS can be forged.
 - **Wrong password:** no automatic retries, which could lock the account.
 - **Syncing opens folders read-only**, so it can't mark mail as read.
+- **Attachments open on click** in the default app, from a read-only copy in the private runtime
+  folder, cleared at the next start. File types that can run programs are only ever saved.
+- **Nested folders** come from the server's own separator. The usual folders (Sent, Trash) stay at
+  the top even if the server nests them.
+- **Server lookup** also asks the provider named in the domain's mail (MX) records, skipping
+  shared endings such as `co.uk`.

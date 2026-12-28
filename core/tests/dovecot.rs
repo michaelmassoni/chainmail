@@ -227,6 +227,14 @@ async fn recovers_when_the_server_renumbers_a_folder() {
         threads.into_iter().map(|t| t.subject).collect::<Vec<_>>()
     };
     assert_eq!(work(&store), ["Message 2"]);
+    imap.command("CREATE Work/Travel").await.unwrap();
+    run(&mut imap, &store, 50).await;
+    let folders = store.lock().unwrap().folders(ANN).unwrap();
+    let travel = folders.iter().find(|f| f.name == "Work/Travel").unwrap();
+    assert_eq!((travel.title.as_str(), travel.depth), ("Travel", 1));
+    imap.command("CLOSE").await.unwrap();
+    imap.command("DELETE Work/Travel").await.unwrap();
+    imap.command("EXAMINE INBOX").await.unwrap();
 
     // Same name and same UID, but a different folder with different mail.
     imap.command("CLOSE").await.unwrap();

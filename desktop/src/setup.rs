@@ -18,26 +18,12 @@ struct Setup {
     app: Rc<App>,
     dialog: adw::Dialog,
     pages: adw::NavigationView,
-    toasts: adw::ToastOverlay,
+    message: adw::Banner,
 }
 
 /// Opens the "Add Account" dialog, or goes straight to signing in again to `existing`.
 pub fn open(app: &Rc<App>, existing: Option<Account>) {
-    let pages = adw::NavigationView::new();
-    let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&pages));
-    let dialog = adw::Dialog::builder()
-        .title("Add Account")
-        .content_width(420)
-        .content_height(480)
-        .child(&toasts)
-        .build();
-    let setup = Rc::new(Setup {
-        app: app.clone(),
-        dialog,
-        pages,
-        toasts,
-    });
+    let setup = Setup::new(app);
     match existing {
         Some(a) if a.is_google() => setup.google(),
         Some(a) => setup.servers(a),
@@ -46,8 +32,38 @@ pub fn open(app: &Rc<App>, existing: Option<Account>) {
     setup.dialog.present(Some(&app.window));
 }
 
+/// For screenshots: what someone sees when the servers can't be found.
+pub fn preview_not_found(app: &Rc<App>) {
+    let setup = Setup::new(app);
+    setup.not_found("ann@example.org".into());
+    setup.dialog.present(Some(&app.window));
+}
+
 impl Setup {
+    fn new(app: &Rc<App>) -> Rc<Self> {
+        let pages = adw::NavigationView::new();
+        pages.set_vexpand(true);
+        let message = adw::Banner::builder().button_label("Dismiss").build();
+        message.connect_button_clicked(|m| m.set_revealed(false));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&pages);
+        content.append(&message);
+        let dialog = adw::Dialog::builder()
+            .title("Add Account")
+            .content_width(420)
+            .content_height(480)
+            .child(&content)
+            .build();
+        Rc::new(Self {
+            app: app.clone(),
+            dialog,
+            pages,
+            message,
+        })
+    }
+
     fn page(&self, title: &str, content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
+        self.message.set_revealed(false);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(content));
@@ -56,13 +72,10 @@ impl Setup {
         page
     }
 
+    /// A banner rather than a toast, because toasts cut off text that doesn't fit on one line.
     fn problem(&self, text: &str) {
-        self.toasts.add_toast(
-            adw::Toast::builder()
-                .title(glib::markup_escape_text(text))
-                .timeout(8)
-                .build(),
-        );
+        self.message.set_title(text);
+        self.message.set_revealed(true);
     }
 
     fn choose(self: &Rc<Self>) {
@@ -250,29 +263,36 @@ impl Setup {
                 let found = task.await.ok().flatten();
                 next.set_sensitive(true);
                 next.set_label("Continue");
-                if found.is_none() {
-                    this.problem("Couldn't find the servers. Your provider's help pages list them");
+                match found {
+                    Some(f) => this.servers(Account {
+                        address,
+                        login: Login::Password {
+                            username: f.username,
+                            imap: f.imap,
+                            smtp: f.smtp,
+                        },
+                    }),
+                    None => this.not_found(address),
                 }
-                let server = |port, security| Server {
-                    host: String::new(),
-                    port,
-                    security,
-                };
-                let login = match found {
-                    Some(f) => Login::Password {
-                        username: f.username,
-                        imap: f.imap,
-                        smtp: f.smtp,
-                    },
-                    None => Login::Password {
-                        username: address.clone(),
-                        imap: server(993, Security::Tls),
-                        smtp: server(465, Security::Tls),
-                    },
-                };
-                this.servers(Account { address, login });
             });
         });
+    }
+
+    fn not_found(self: &Rc<Self>, address: String) {
+        let server = |port| Server {
+            host: String::new(),
+            port,
+            security: Security::Tls,
+        };
+        self.servers(Account {
+            login: Login::Password {
+                username: address.clone(),
+                imap: server(993),
+                smtp: server(465),
+            },
+            address,
+        });
+        self.problem("Couldn't find your mail servers. Your provider's help pages list them.");
     }
 
     /// Shows the servers before any password is sent to them.

@@ -23,9 +23,10 @@ Startup time is only meaningful for a release build on a real display.
     nix develop -c cargo test --workspace                       # includes a private Dovecot server
     nix develop -c cargo test -p satchel-core -- --ignored      # needs internet and a keyring
 
-The HTML privacy test needs a display. Run it in headless weston, as above:
+Some tests need a display. This runs them off-screen, cut off from your real desktop, and saves
+screenshots if given a folder:
 
-    WAYLAND_DISPLAY=satchel-test cargo test -p satchel -- --ignored
+    nix develop -c build-aux/ui-tests.sh [FOLDER]
 
 ## Demo mail
 

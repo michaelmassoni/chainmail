@@ -258,12 +258,13 @@ impl Connection {
         }
         *connection = None;
         let imap = connection.insert(self.connect().await?);
-        sync::folders(imap, &self.store, &self.id).await?;
-        self.changed();
         self.sync_all(imap).await
     }
 
     async fn sync_all(&self, imap: &mut Imap) -> Result<()> {
+        // Every time, so folders made or renamed elsewhere show up.
+        sync::folders(imap, &self.store, &self.id).await?;
+        self.changed();
         let mut folders = sync::lock(&self.store).folders(&self.id)?;
         let rank = |id: i64, role: Role| match (self.open.iter().position(|f| *f == id), role) {
             // What the user is looking at comes first, then the inbox, then sent mail.

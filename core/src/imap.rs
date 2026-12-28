@@ -17,7 +17,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::accounts::{Security, Server};
-use crate::store::{FolderState, Role};
+use crate::store::{FolderState, LEVEL, Role};
 use crate::{Error, Result, Secret, tls};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -159,7 +159,8 @@ impl<S: Stream> Imap<S> {
         })
     }
 
-    /// The folders worth showing, as `(server name, title, role)`.
+    /// The folders worth showing, as `(server name, path, role)`. The path is the decoded
+    /// name with its levels split by [`LEVEL`].
     pub async fn folders(&mut self) -> Result<Vec<(String, String, Role)>> {
         let id = timed(self.session.run_command("LIST \"\" \"*\"")).await?;
         let mut list = Vec::new();
@@ -175,13 +176,9 @@ impl<S: Stream> Imap<S> {
                 if hidden || has(&NameAttribute::NoSelect) {
                     return;
                 }
-                let title = decode_name(name);
-                let role = role(name, &title, name_attributes);
-                let title = match role {
-                    Role::Inbox => "Inbox".to_owned(),
-                    _ => title.trim_start_matches("[Gmail]/").to_owned(),
-                };
-                list.push((name.to_string(), title, role));
+                let role = role(name, &decode_name(name), name_attributes);
+                let path = folder_path(name, entry.delimiter.as_deref());
+                list.push((name.to_string(), path, role));
             }
         })
         .await?;
@@ -297,6 +294,23 @@ fn summarise(attributes: &[AttributeValue<'_>]) -> Summary {
         }
     }
     s
+}
+
+/// Splits a server's folder name into its levels.
+fn folder_path(name: &str, delimiter: Option<&str>) -> String {
+    let mut levels: Vec<String> = match delimiter.filter(|d| !d.is_empty()) {
+        Some(d) => name.split(d).map(decode_name).collect(),
+        None => vec![decode_name(name)],
+    };
+    if levels[0].eq_ignore_ascii_case("INBOX") {
+        levels[0] = "Inbox".into();
+    }
+    // Gmail's own folders sit under a container that means nothing to people.
+    if levels.len() > 1 && ["[Gmail]", "[Google Mail]"].contains(&levels[0].as_str()) {
+        levels.remove(0);
+    }
+    levels.retain(|l| !l.is_empty());
+    levels.join(LEVEL)
 }
 
 /// Uses the server's own labels for special folders, falling back to common names.
@@ -455,6 +469,11 @@ mod tests {
         assert_eq!(decode_name("Entw&APw-rfe"), "Entwürfe");
         assert_eq!(decode_name("R&-D"), "R&D");
         assert_eq!(decode_name("broken&"), "broken&");
+        let levels = |n, d| folder_path(n, d).replace(LEVEL, ">");
+        assert_eq!(levels("Personal/R&-D", Some("/")), "Personal>R&D");
+        assert_eq!(levels("[Gmail]/Sent Mail", Some("/")), "Sent Mail");
+        assert_eq!(levels("INBOX.a/b", Some(".")), "Inbox>a/b");
+        assert_eq!(levels("a/b", None), "a/b");
         assert_eq!(role("x", "x", &[NameAttribute::Trash]), Role::Trash);
         assert_eq!(role("INBOX.Sent", "INBOX.Sent", &[]), Role::Sent);
         assert_eq!(role("Sent things", "Sent things", &[]), Role::Other);

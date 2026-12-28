@@ -5,7 +5,7 @@ use std::path::Path;
 
 use satchel_core::accounts::{Account, Login, Paths, Security, Server};
 use satchel_core::message;
-use satchel_core::store::{Incoming, Role, Store};
+use satchel_core::store::{Incoming, LEVEL, Role, Store};
 
 fn main() -> satchel_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -45,6 +45,8 @@ fn main() -> satchel_core::Result<()> {
                 folder("Spam", Role::Junk),
                 folder("Trash", Role::Trash),
                 folder("Receipts", Role::Other),
+                folder("Personal", Role::Other),
+                folder(&["Personal", "Medical"].join(LEVEL), Role::Other),
             ],
         )?;
     }

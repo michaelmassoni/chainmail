@@ -4,10 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib, pango};
-use satchel_core::message::{self, Attachment};
+use gtk::{glib, pango};
+use satchel_core::message;
 use satchel_core::store::{Store, StoredMessage};
 
+use crate::attachment;
 use crate::list::subject;
 use crate::web::{Web, open_link};
 
@@ -252,7 +253,8 @@ impl Reader {
         self.attachments.remove_all();
         self.attachments.set_visible(!body.attachments.is_empty());
         for a in &body.attachments {
-            self.attachments.append(&self.attachment_button(m.id, a));
+            self.attachments
+                .append(&attachment::button(&self.store, m.id, a));
         }
         let remote = body.html.as_deref().is_some_and(message::has_remote_images);
         self.images.set_visible(remote);
@@ -268,52 +270,6 @@ impl Reader {
             }
         }
         self.html.replace(body.html);
-    }
-
-    fn attachment_button(&self, message: i64, a: &Attachment) -> gtk::Button {
-        let content = adw::ButtonContent::builder()
-            .icon_name("document-save-symbolic")
-            .label(format!("{} ({})", a.name, glib::format_size(a.size as u64)))
-            .build();
-        let button = gtk::Button::builder()
-            .child(&content)
-            .tooltip_text("Save…")
-            .build();
-        let (store, a) = (self.store.clone(), a.clone());
-        button.connect_clicked(move |button| {
-            let window = button.root().and_downcast::<gtk::Window>();
-            let dialog = gtk::FileDialog::builder().initial_name(&a.name).build();
-            let (store, index, parent) = (store.clone(), a.index, window.clone());
-            dialog.save(window.as_ref(), gio::Cancellable::NONE, move |file| {
-                // An error here only means the dialog was closed.
-                let Ok(file) = file else { return };
-                let data = store
-                    .raw(message)
-                    .ok()
-                    .flatten()
-                    .and_then(|raw| message::attachment(&raw, index))
-                    .unwrap_or_default();
-                let after = move |result: Result<_, (_, glib::Error)>| {
-                    if let Err((_, e)) = result {
-                        let dialog = adw::AlertDialog::new(
-                            Some("Couldn't Save Attachment"),
-                            Some(e.message()),
-                        );
-                        dialog.add_response("close", "Close");
-                        dialog.present(parent.as_ref());
-                    }
-                };
-                file.replace_contents_async(
-                    data,
-                    None,
-                    false,
-                    gio::FileCreateFlags::REPLACE_DESTINATION,
-                    gio::Cancellable::NONE,
-                    after,
-                );
-            });
-        });
-        button
     }
 }
 

@@ -94,6 +94,20 @@ impl Paths {
         write_private(&self.accounts(), &text)
     }
 
+    /// Accounts whose folders are hidden in the sidebar. Not worth an error if unreadable.
+    pub fn load_collapsed(&self) -> Vec<String> {
+        let text = read_if_present(&self.data.join("collapsed.json"));
+        text.ok()
+            .flatten()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_collapsed(&self, addresses: &[String]) -> Result<()> {
+        let text = serde_json::to_string(addresses).expect("plain data");
+        write_private(&self.data.join("collapsed.json"), &text)
+    }
+
     /// `None` until the user has chosen their client file.
     pub fn load_google_client(&self) -> Result<Option<GoogleClient>> {
         read_if_present(&self.google_client())?
