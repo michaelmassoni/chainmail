@@ -14,3 +14,16 @@
 - **TLS** uses rustls with `aws-lc-rs` and the system's certificates.
 - **Icons** are Adwaita's, not the system theme: loading Papirus slows startup (measured in
   Jotdown, see `desktop/src/desktop.rs`).
+- **Reading pane:** a conversation is a short list of its messages above the chosen one, rather
+  than every message stacked in one long page. Stacking web views needs scripts to measure their
+  height and breaks scrolling; this way scripts stay fully off.
+- **HTML mail has two independent barriers:** a content policy placed before the message, and a
+  web view whose only proxy doesn't exist. `web.rs` tests each one alone.
+- **Offline window:** the last 90 days or the newest 200 messages in a folder, whichever is more.
+  Scrolling to the end fetches 200 more. Inbox and Sent always sync; other folders once opened.
+- **Message identity:** Gmail's message ID, otherwise a hash of the content. A `Message-ID` can be
+  forged, so it's only used for threading, and blank or malformed ones are ignored.
+- **Incoming mail needs TLS from the first byte** (port 993). STARTTLS is for sending only.
+- **Server lookup** results are shown before the password is sent, since DNS can be forged.
+- **Wrong password:** no automatic retries, which could lock the account.
+- **Syncing opens folders read-only**, so it can't mark mail as read.

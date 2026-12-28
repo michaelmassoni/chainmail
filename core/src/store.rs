@@ -582,7 +582,7 @@ mod tests {
                 key: id,
                 thread: None,
                 date: uid.into(),
-                seen: uid % 2 == 0,
+                seen: uid.is_multiple_of(2),
                 flagged: false,
                 meta: &meta,
                 raw: b"raw",
@@ -676,5 +676,8 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(s.threads(View::AllInboxes).unwrap().len(), 10_000);
         println!("10,000 threads listed in {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        s.folders(ANN).unwrap();
+        println!("folders counted in {:?}", start.elapsed());
     }
 }

@@ -203,6 +203,22 @@ mod tests {
         assert_eq!(parse(&xml, "ann@example.org"), None);
     }
 
+    /// Looks up real providers, by their public domains only.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn finds_real_providers() {
+        let (srv, listed, none) = tokio::join!(
+            find("someone@fastmail.com"),
+            find("someone@gmx.net"),
+            find("someone@nothing.invalid")
+        );
+        assert_eq!(srv.unwrap().imap.host, "imap.fastmail.com");
+        assert_eq!(listed.unwrap().imap.host, "imap.gmx.net");
+        assert_eq!(none, None);
+        let mx = lookup("fastmail.com", RecordType::MX).await;
+        assert!(lowest(&mx, 2).unwrap().contains('.'), "{mx:?}");
+    }
+
     #[test]
     fn prefers_the_lowest_priority_number() {
         let row = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();

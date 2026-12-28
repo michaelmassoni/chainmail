@@ -45,11 +45,11 @@ pub fn meta(raw: &[u8]) -> Meta {
     let from_address = from.and_then(|a| a.address()).unwrap_or_default();
     let mut references: Vec<String> = Vec::new();
     for list in [m.references(), m.in_reply_to()].into_iter().flatten() {
-        references.extend(list.iter().map(str::to_owned));
+        references.extend(list.iter().filter(|id| usable(id)).map(str::to_owned));
     }
     references.dedup();
     Meta {
-        message_id: m.message_id().map(str::to_owned),
+        message_id: m.message_id().filter(|id| usable(id)).map(str::to_owned),
         references,
         subject: one_line(m.subject().unwrap_or_default(), 500),
         from_name: one_line(
@@ -63,6 +63,12 @@ pub fn meta(raw: &[u8]) -> Meta {
         preview: one_line(&m.body_text(0).unwrap_or_default(), PREVIEW),
         has_attachments: !attachment_parts(&m).is_empty(),
     }
+}
+
+/// Broken senders write IDs like `<>` or `<@host>`. Threading on those would join strangers' mail.
+fn usable(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty() && !id.starts_with('@') && !id.ends_with('@')
 }
 
 pub fn body(raw: &[u8]) -> Body {
@@ -269,6 +275,14 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         let page = html_page("<img src=https://t.example/x>", false);
         assert!(page.find("img-src data:;").unwrap() < page.find("t.example").unwrap());
         assert!(html_page("", true).contains("https:"));
+    }
+
+    #[test]
+    fn blank_ids_never_thread_mail_together() {
+        let m =
+            meta(b"Message-ID: <@x>\r\nIn-Reply-To: <>\r\nReferences: <@demo> <1@demo>\r\n\r\nx");
+        assert_eq!(m.message_id, None);
+        assert_eq!(m.references, ["1@demo"]);
     }
 
     #[test]
