@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -132,7 +135,7 @@ private fun ReaderActions(model: Model, opened: Opened) {
     val kind = model.kindOf(opened.place)
     val allowed = remember(kind) { allowed(kind) }
     fun act(action: Action) =
-        model.actLater(opened.account, opened.thread, opened.place, action)
+        model.actLater(listOf(opened.chosen()), action)
     if (allowed.archive) {
         IconButton(onClick = { act(Action.Archive) }) {
             Icon(painterResource(R.drawable.lu_archive), "Archive")
@@ -156,7 +159,7 @@ private fun ReaderActions(model: Model, opened: Opened) {
         )
         DropdownMenu(menu, { menu = false }) {
             choice("Move to…", R.drawable.lu_move) {
-                model.chooseFolder(opened.account, opened.thread, opened.place)
+                model.chooseFolder(listOf(opened.chosen()))
             }
             choice("Mark as unread", R.drawable.lu_unread, model::markUnread)
             if (opened.body?.page != null && darkens(model)) {
@@ -222,7 +225,16 @@ private fun fullDate(seconds: Long): String = Instant.ofEpochSecond(seconds)
 
 @Composable
 private fun Contents(model: Model, message: Message, body: Body) {
-    body.attachments.forEach { AttachmentRow(model, message.id, it) }
+    val files = body.attachments
+    if (files.size == 1) {
+        Surface(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            RoundedCornerShape(12.dp),
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) { AttachmentRow(model, message.id, files[0]) }
+    } else if (files.isNotEmpty()) {
+        Attachments(model, message.id, files)
+    }
     if (body.remote && !body.allowed) BlockedImages(model, message, body)
     val page = body.page
     if (page != null) {
@@ -308,39 +320,76 @@ private fun AttachmentRow(model: Model, message: Long, a: Attachment) {
     val save = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(typeOf(a)),
     ) { to -> if (to != null) saveAttachment(model, message, a, to) }
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        RoundedCornerShape(12.dp),
-        MaterialTheme.colorScheme.surfaceContainerHigh,
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Open") {
+                // It could be a program. Saving it is a separate, deliberate step.
+                if (isApp(a)) model.say("Apps can't be opened from mail. Save it if you trust the sender.")
+                else openAttachment(model, message, a)
+            }
+            .padding(start = 12.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
     ) {
+        Icon(painterResource(R.drawable.lu_attachment), null, Modifier.size(18.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                a.name,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Dim(Formatter.formatShortFileSize(context, a.size.toLong()))
+        }
+        IconButton(onClick = { save.launch(a.name) }) {
+            Icon(painterResource(R.drawable.lu_download), "Save", Modifier.size(20.dp))
+        }
+    }
+}
+
+/** Several take one line, and open in a sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Attachments(model: Model, message: Long, files: List<Attachment>) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val size = Formatter.formatShortFileSize(context, files.sumOf { it.size.toLong() })
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { open = true }
+            .padding(start = 16.dp, end = 4.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.lu_attachment), null, Modifier.size(18.dp))
+        Text(
+            "${files.size} attachments ($size)",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        TextButton(onClick = { open = true }) { Text("View all") }
+    }
+    if (!open) return
+    ModalBottomSheet(onDismissRequest = { open = false }) {
         Row(
-            Modifier
-                .clickable(onClickLabel = "Open") {
-                    // It could be a program. Saving it is a separate, deliberate step.
-                    if (isApp(a)) model.say("Apps can't be opened from mail. Save it if you trust the sender.")
-                    else openAttachment(model, message, a)
-                }
-                .padding(start = 12.dp),
-            Arrangement.spacedBy(12.dp),
-            Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painterResource(R.drawable.lu_attachment), null, Modifier.size(18.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    a.name,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    Formatter.formatShortFileSize(context, a.size.toLong()),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            Text(
+                "Attachments",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            TextButton(onClick = { open = false; saveAll(model, message, files) }) {
+                val icon = painterResource(R.drawable.lu_download)
+                Icon(icon, null, Modifier.padding(end = 8.dp).size(18.dp))
+                Text("Save all")
             }
-            IconButton(onClick = { save.launch(a.name) }) {
-                Icon(painterResource(R.drawable.lu_download), "Save", Modifier.size(20.dp))
-            }
+        }
+        LazyColumn(Modifier.padding(horizontal = 12.dp)) {
+            items(files, key = { it.index.toInt() }) { AttachmentRow(model, message, it) }
         }
     }
 }

@@ -171,6 +171,8 @@ private fun Screens(model: Model) {
     val covered = model.opened != null || model.screen != Screen.MAIL || model.writing != null
     // Stays there underneath, so it keeps its place. Screen readers shouldn't find it, though.
     Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) { MailList(model) }
+    BackHandler(model.search != null && !covered) { model.stopSearch() }
+    BackHandler(model.picked.isNotEmpty() && !covered) { model.unselect() }
     BackHandler(covered) {
         when (model.screen) {
             Screen.MAIL -> model.close()

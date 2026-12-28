@@ -137,6 +137,11 @@
   Android has lent to Satchel are read, never a path, which could point at Satchel's own.
 - **A message that wasn't sent** gets a notification on the phone, since the app is usually closed by
   the time that's known.
+- **Searching on the phone** starts in the folder being looked at, All Inboxes included, and Everywhere is
+  one tap away. The rest is as on the desktop.
+- **The archive swipe deletes in Spam**, where nothing gets archived. Elsewhere, a swipe that makes no
+  sense does nothing, so mail never goes somewhere unexpected.
+- **Save all** puts attachments in Downloads, because Android doesn't let that folder be picked.
 - **An empty list** says why: mail on its way, out of reach, or really none. Folders other than the
   inbox and Sent are only downloaded once opened, and then come before anything else being downloaded.
 - **Swipes** default to "Move to…" on the right and Archive on the left, and can be changed. One that

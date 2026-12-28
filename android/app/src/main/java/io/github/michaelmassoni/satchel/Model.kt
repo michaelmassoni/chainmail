@@ -28,6 +28,8 @@ import uniffi.satchel_ffi.AccountInfo
 import uniffi.satchel_ffi.Action
 import uniffi.satchel_ffi.Answer
 import uniffi.satchel_ffi.Body
+import uniffi.satchel_ffi.Chosen
+import uniffi.satchel_ffi.Conversation
 import uniffi.satchel_ffi.Folder
 import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Listing
@@ -51,7 +53,16 @@ data class Opened(
     /** The message shown in full. */
     val current: Long? = null,
     val body: Body? = null,
-)
+) {
+    fun chosen() = Chosen(account, thread, place)
+}
+
+/** A conversation in the list, and where it is: that's what anything done to it applies to. */
+data class Listed(val c: Conversation, val place: Place, val title: String? = null) {
+    val key = "${c.account} ${c.thread}"
+
+    fun chosen() = Chosen(c.account, c.thread, place)
+}
 
 /** Something that can still be undone. */
 data class Done(
@@ -61,13 +72,8 @@ data class Done(
     val letter: Long? = null,
 )
 
-/** A conversation waiting for a folder to be chosen. */
-data class Moving(
-    val account: String,
-    val thread: String,
-    val place: Place,
-    val folders: List<Folder>,
-)
+/** Conversations waiting for a folder to be chosen. */
+data class Moving(val chosen: List<Chosen>, val folders: List<Folder>)
 
 /** What's on screen. Everything slow happens in the core, off the main thread. */
 class Model(application: Application) : AndroidViewModel(application) {
@@ -89,6 +95,12 @@ class Model(application: Application) : AndroidViewModel(application) {
     var opened by mutableStateOf<Opened?>(null)
         private set
     var done by mutableStateOf<Done?>(null)
+        private set
+    var search by mutableStateOf<Search?>(null)
+        private set
+
+    /** The keys of what's selected. */
+    var picked by mutableStateOf(emptySet<String>())
         private set
     var writing by mutableStateOf<Writing?>(null)
         private set
@@ -151,12 +163,87 @@ class Model(application: Application) : AndroidViewModel(application) {
             place = now.place
             listing = now.listing
         }
+        search?.let { find(it) }
         opened?.let { refreshOpened(mail, it) }
+    }
+
+    /** What's in the list now. */
+    fun rows(): List<Listed> {
+        val searching = search
+            ?: return listing?.conversations.orEmpty().map { Listed(it, place) }
+        return searching.results?.found.orEmpty().map { Listed(it.conversation, it.place, it.title) }
+    }
+
+    fun selected(): List<Listed> =
+        if (picked.isEmpty()) emptyList() else rows().filter { it.key in picked }
+
+    fun pick(row: Listed) {
+        picked = if (row.key in picked) picked - row.key else picked + row.key
+    }
+
+    /** Everything on the phone, not just as far as the list has been scrolled. */
+    fun selectAll() = withMail {
+        if (search == null && listing?.more == true) {
+            most = 100_000
+            reload(it)
+        }
+        picked = rows().map { row -> row.key }.toSet()
+    }
+
+    fun unselect() {
+        picked = emptySet()
+    }
+
+    fun startSearch() {
+        unselect()
+        search = Search(place)
+    }
+
+    fun stopSearch() {
+        unselect()
+        search = null
+    }
+
+    suspend fun find(s: Search) {
+        val mail = app.mail.value ?: return
+        if (s.isEmpty()) {
+            s.results = null
+            return
+        }
+        val wanted = s.wanted()
+        val (text, narrowed) = s.text to s.narrowed(opened)
+        val results = io { mail.search(text, narrowed) } ?: return
+        if (s.wanted() == wanted) s.results = results
+    }
+
+    fun searchServer(s: Search) = withMail { mail ->
+        val wanted = s.wanted()
+        val (text, narrowed) = s.text to s.narrowed(opened)
+        s.server = OnServer.BUSY
+        val found = io { mail.searchServer(text, narrowed) }
+        // By now it may be about something else.
+        if (s.wanted() != wanted) return@withMail
+        s.server = if (found == 0u) OnServer.NOTHING else OnServer.READY
+        find(s)
+    }
+
+    fun readAll() = withMail {
+        val now = place
+        io { it.readAll(now) }
+        reload(it)
+    }
+
+    fun emptySpam() = withMail { mail ->
+        val now = place
+        val acted = io { mail.emptySpam(now) } ?: return@withMail
+        done = Done(acted.number, moved(acted.count, "moved to Trash", "Moved to Trash"))
+        reload(mail)
     }
 
     fun show(next: Place) {
         screen = Screen.MAIL
         opened = null
+        stopSearch()
         if (next == place) return
         place = next
         listing = null
@@ -246,7 +333,7 @@ class Model(application: Application) : AndroidViewModel(application) {
 
     private suspend fun markRead(mail: Satchel, account: String, thread: String, from: Place) {
         app.dismiss(account, thread)
-        io { mail.setUnread(account, thread, from, false) }
+        io { mail.setUnread(listOf(Chosen(account, thread, from)), false) }
         app.changed(account)
     }
 
@@ -287,38 +374,47 @@ class Model(application: Application) : AndroidViewModel(application) {
         val now = opened ?: return
         opened = null
         withMail {
-            io { it.setUnread(now.account, now.thread, now.place, true) }
+            io { it.setUnread(listOf(now.chosen()), true) }
             reload(it)
         }
     }
 
     /**
-     * Moves a conversation out of a place, and offers Undo. True if it's gone from there. Finishes
-     * even if the row that asked is gone by then.
+     * Moves conversations out of where they are, and offers Undo. True if they're gone from there.
+     * Finishes even if the row that asked is gone by then.
      */
-    suspend fun act(account: String, thread: String, from: Place, action: Action): Boolean {
+    suspend fun act(chosen: List<Chosen>, action: Action): Boolean {
         val mail = app.mail.value ?: return false
         return viewModelScope.async {
-            val id = io { mail.act(account, thread, from, action) } ?: return@async false
-            app.dismiss(account, thread)
-            if (opened?.let { it.account == account && it.thread == thread } == true) opened = null
-            done = Done(id, describe(action))
+            val acted = io { mail.act(chosen, action) } ?: return@async false
+            for (c in chosen) app.dismiss(c.account, c.thread)
+            if (chosen.any { it.account == opened?.account && it.thread == opened?.thread }) opened = null
+            picked = picked - chosen.map { "${it.account} ${it.thread}" }.toSet()
+            done = Done(acted.number, describe(action, acted.count))
             reload(mail)
             true
         }.await()
     }
 
-    fun actLater(account: String, thread: String, from: Place, action: Action) {
-        viewModelScope.launch { act(account, thread, from, action) }
+    fun actLater(chosen: List<Chosen>, action: Action) {
+        viewModelScope.launch { act(chosen, action) }
     }
 
-    private fun describe(action: Action) = when (action) {
-        is Action.Archive -> "Archived"
-        is Action.Delete -> "Moved to Trash"
-        is Action.Spam -> "Marked as spam"
-        is Action.NotSpam -> "Moved to Inbox"
-        is Action.Move -> "Moved to ${folders.find { it.id == action.folder }?.title ?: "folder"}"
+    private fun describe(action: Action, count: UInt): String {
+        val to = (action as? Action.Move)?.let { move -> folders.find { it.id == move.folder }?.title }
+        return when (action) {
+            is Action.Archive -> moved(count, "archived", "Archived")
+            is Action.Delete -> moved(count, "moved to Trash", "Moved to Trash")
+            is Action.Spam -> moved(count, "marked as spam", "Marked as spam")
+            is Action.NotSpam -> moved(count, "moved to Inbox", "Moved to Inbox")
+            is Action.Move -> "moved to ${to ?: "folder"}".let {
+                moved(count, it, it.replaceFirstChar(Char::uppercase))
+            }
+        }
     }
+
+    private fun moved(count: UInt, several: String, one: String) =
+        if (count > 1u) "$count conversations $several" else one
 
     fun undo(what: Done) = withMail {
         val undone = io { it.undo(what.id) } ?: return@withMail
@@ -339,14 +435,15 @@ class Model(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun chooseFolder(account: String, thread: String, from: Place) = withMail {
-        val folders = io { it.destinations(account, from) } ?: return@withMail
-        moving = Moving(account, thread, from, folders)
+    fun chooseFolder(chosen: List<Chosen>) = withMail {
+        val folders = io { it.destinations(chosen) } ?: return@withMail
+        moving = Moving(chosen, folders)
     }
 
-    fun setUnread(account: String, thread: String, from: Place, unread: Boolean) = withMail {
-        io { it.setUnread(account, thread, from, unread) }
-        if (!unread) app.dismiss(account, thread)
+    fun setUnread(chosen: List<Chosen>, unread: Boolean) = withMail {
+        io { it.setUnread(chosen, unread) }
+        if (!unread) for (c in chosen) app.dismiss(c.account, c.thread)
+        unselect()
         reload(it)
     }
 

@@ -484,7 +484,7 @@ fun UnsentScreen(model: Model) = Sheet("Unsent", { model.screen = Screen.MAIL })
 }
 
 @Composable
-private fun UnsentRow(m: Unsent, open: () -> Unit) = Column(
+fun UnsentRow(m: Unsent, open: () -> Unit) = Column(
     Modifier
         .fillMaxWidth()
         .clickable(onClick = open)
@@ -524,7 +524,7 @@ private fun UnsentRow(m: Unsent, open: () -> Unit) = Column(
 
 /** An icon that opens a menu. */
 @Composable
-private fun Menu(
+fun Menu(
     icon: Int,
     title: String,
     content: @Composable (choice: @Composable (String, Int, () -> Unit) -> Unit) -> Unit,

@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod search;
 mod writing;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -244,6 +245,23 @@ pub enum Action {
     Move { folder: i64 },
 }
 
+/// A conversation, and where it's to be taken from.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Chosen {
+    pub account: String,
+    pub thread: String,
+    pub place: Place,
+}
+
+/// Something that was done, and can be undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Acted {
+    /// For `undo` and `settle`.
+    pub number: u64,
+    /// How many conversations it was done to.
+    pub count: u32,
+}
+
 /// Which actions make sense in a kind of folder. Moving always does.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Allowed {
@@ -277,6 +295,21 @@ pub struct Conversation {
     pub unread: bool,
     pub has_attachments: bool,
     pub count: u32,
+}
+
+fn conversation(t: satchel_core::store::Thread) -> Conversation {
+    Conversation {
+        account: t.account,
+        thread: t.thread,
+        from: t.from_name,
+        recipients: t.recipients,
+        subject: t.subject,
+        preview: t.preview,
+        date: t.date,
+        unread: t.unread,
+        has_attachments: t.has_attachments,
+        count: t.count,
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -365,12 +398,15 @@ struct Latest {
     number: u64,
     /// It was sending this message.
     letter: Option<i64>,
+    /// Spam folders with older mail on the server, to empty when that can't be undone any more.
+    emptying: Vec<(String, i64)>,
 }
 
 impl Latest {
     fn next(&mut self, letter: Option<i64>) -> u64 {
         self.number += 1;
         self.letter = letter;
+        self.emptying.clear();
         self.number
     }
 }
@@ -385,6 +421,7 @@ pub struct Satchel {
     preferences: Mutex<Preferences>,
     /// Kept locked while something is done, undone or settled.
     latest: Mutex<Latest>,
+    listener: Arc<dyn Listener>,
     /// Accounts the user has to sign in to again.
     waiting: Arc<Mutex<Vec<String>>>,
 }
@@ -407,6 +444,7 @@ impl Satchel {
         let accounts = paths.load_accounts()?;
         let waiting = Arc::new(Mutex::new(Vec::new()));
         let noted = waiting.clone();
+        let told = listener.clone();
         std::thread::spawn(move || {
             while let Some(event) = events.blocking_recv() {
                 if let Event::Status(account, status) = &event {
@@ -416,7 +454,7 @@ impl Satchel {
                         noted.push(account.clone());
                     }
                 }
-                tell(listener.as_ref(), event);
+                tell(told.as_ref(), event);
             }
         });
         for account in &accounts {
@@ -429,6 +467,7 @@ impl Satchel {
             accounts: Mutex::new(accounts),
             preferences: Mutex::new(preferences),
             latest: Mutex::default(),
+            listener,
             waiting,
         });
         this.forget_blanks()?;
@@ -577,18 +616,6 @@ impl Satchel {
         let missing = folders.iter().filter(|f| f.more).map(|f| f.missing).sum();
         let pending = folders.into_iter().filter(|f| f.pending);
         let pending = pending.map(folder).collect();
-        let conversation = |t: satchel_core::store::Thread| Conversation {
-            account: t.account,
-            thread: t.thread,
-            from: t.from_name,
-            recipients: t.recipients,
-            subject: t.subject,
-            preview: t.preview,
-            date: t.date,
-            unread: t.unread,
-            has_attachments: t.has_attachments,
-            count: t.count,
-        };
         Ok(Listing {
             conversations: threads
                 .into_iter()
@@ -703,38 +730,52 @@ impl Satchel {
         std::fs::write(path, data).map_err(|e| Problem::Failed(e.to_string()))
     }
 
-    /// Marks a conversation read, or its newest message unread, here and then on the server.
-    pub fn set_unread(
-        &self,
-        account: String,
-        thread: String,
-        place: Place,
-        unread: bool,
-    ) -> Result<()> {
-        if lock(&self.store).set_seen(&account, &thread, place.into(), !unread)? {
+    /// Marks conversations read, or the newest message of each unread, here and then on the
+    /// server.
+    pub fn set_unread(&self, chosen: Vec<Chosen>, unread: bool) -> Result<()> {
+        let mut changed = false;
+        for c in chosen {
+            changed |=
+                lock(&self.store).set_seen(&c.account, &c.thread, c.place.into(), !unread)?;
+        }
+        if changed {
             self.check();
         }
         Ok(())
     }
 
-    /// Where a conversation could be moved.
-    pub fn destinations(&self, account: String, place: Place) -> Result<Vec<Folder>> {
-        let view = View::from(place);
-        let folders = lock(&self.store).folders(&account)?;
-        let fits = |f: &satchel_core::store::Folder| !view.includes(f) && f.role.takes_mail();
+    /// Marks everything in a place read, as far as it's on this device.
+    pub fn read_all(&self, place: Place) -> Result<()> {
+        let mut threads = lock(&self.store).threads(place.into())?;
+        threads.retain(|t| t.unread);
+        let chosen = threads.into_iter().map(|t| Chosen {
+            account: t.account,
+            thread: t.thread,
+            place,
+        });
+        self.set_unread(chosen.collect(), false)
+    }
+
+    /// Where conversations could be moved, all of them being from one account.
+    pub fn destinations(&self, chosen: Vec<Chosen>) -> Result<Vec<Folder>> {
+        let Some(account) = chosen.first().map(|c| &c.account) else {
+            return Ok(Vec::new());
+        };
+        if chosen.iter().any(|c| c.account != *account) {
+            let why = "Select messages from one account to move them";
+            return Err(Problem::Failed(why.into()));
+        }
+        let folders = lock(&self.store).folders(account)?;
+        let fits = |f: &satchel_core::store::Folder| {
+            f.role.takes_mail() && !chosen.iter().all(|c| View::from(c.place).includes(f))
+        };
         Ok(folders.into_iter().filter(fits).map(folder).collect())
     }
 
-    /// Does something to a conversation here at once. The server isn't told until `settle`, so it
-    /// can be undone until then. Only the latest action can: this settles the one before. Returns
-    /// a number for `undo` and `settle`, or nothing if there was nothing to do.
-    pub fn act(
-        &self,
-        account: String,
-        thread: String,
-        place: Place,
-        action: Action,
-    ) -> Result<Option<u64>> {
+    /// Does something to conversations here at once. The server isn't told until `settle`, so it
+    /// can be undone until then. Only the latest action can: this settles the one before. Nothing
+    /// is returned if there was nothing to do.
+    pub fn act(&self, chosen: Vec<Chosen>, action: Action) -> Result<Option<Acted>> {
         let target = match action {
             Action::Archive => Target::Archive,
             Action::Delete => Target::Trash,
@@ -744,10 +785,38 @@ impl Satchel {
         };
         let mut latest = lock(&self.latest);
         let store = lock(&self.store);
-        store.release()?;
+        self.let_go(&mut latest, &store)?;
         let number = latest.next(None);
-        let moved = store.move_thread(&account, &thread, place.into(), target)?;
-        Ok(moved.then_some(number))
+        let mut count = 0;
+        for c in chosen {
+            match store.move_thread(&c.account, &c.thread, c.place.into(), target) {
+                Ok(moved) => count += u32::from(moved),
+                Err(e) => {
+                    // All or none: this takes back the ones before it.
+                    store.undo()?;
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok((count > 0).then_some(Acted { number, count }))
+    }
+
+    /// Moves everything in a spam folder to the trash, like `act`. What's only on the server
+    /// follows after `settle`.
+    pub fn empty_spam(&self, place: Place) -> Result<Option<Acted>> {
+        let mut folders = self.within(place)?;
+        if folders.is_empty() || folders.iter().any(|f| f.role != Role::Junk) {
+            return Err(Problem::Failed("Only spam folders can be emptied".into()));
+        }
+        folders.retain(|f| f.more);
+        let mut latest = lock(&self.latest);
+        let store = lock(&self.store);
+        self.let_go(&mut latest, &store)?;
+        let number = latest.next(None);
+        let count = store.empty(place.into())? as u32;
+        latest.emptying = folders.into_iter().map(|f| (f.account, f.id)).collect();
+        let any = count > 0 || !latest.emptying.is_empty();
+        Ok(any.then_some(Acted { number, count }))
     }
 
     /// False if it's too late. A message being sent becomes a draft again.
@@ -775,8 +844,8 @@ impl Satchel {
         if latest.number != action {
             return Ok(());
         }
+        self.let_go(&mut latest, &lock(&self.store))?;
         latest.next(None);
-        lock(&self.store).release()?;
         self.check();
         Ok(())
     }
@@ -790,6 +859,33 @@ impl Satchel {
 }
 
 impl Satchel {
+    /// Lets what was held go to the server, so it can't be undone any more.
+    fn let_go(&self, latest: &mut Latest, store: &Store) -> Result<()> {
+        store.release()?;
+        let emptying = std::mem::take(&mut latest.emptying);
+        if emptying.is_empty() {
+            return Ok(());
+        }
+        let accounts = lock(&self.accounts).clone();
+        let engine = lock(&self.engine);
+        let tasks: Vec<_> = emptying
+            .into_iter()
+            .filter_map(|(id, folder)| {
+                let account = accounts.iter().find(|a| a.id() == id)?;
+                Some(engine.empty(account, folder))
+            })
+            .collect();
+        let listener = self.listener.clone();
+        std::thread::spawn(move || {
+            for task in tasks {
+                if let Err(e) = wait(task) {
+                    listener.problem(format!("Some older spam wasn't moved: {e}"));
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// The folders a place covers.
     fn within(&self, place: Place) -> Result<Vec<satchel_core::store::Folder>> {
         let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
@@ -922,12 +1018,55 @@ mod tests {
         }
         let inbox = Place::All { kind: Kind::Inbox };
         let listed = || mail.list(inbox, 10).unwrap().conversations;
+        let chosen = |thread: &str| Chosen {
+            account: ann.into(),
+            thread: thread.into(),
+            place: inbox,
+        };
         let act = |thread: &str| {
-            let action = Action::Archive;
-            mail.act(ann.into(), thread.into(), inbox, action).unwrap()
+            let acted = mail.act(vec![chosen(thread)], Action::Archive).unwrap();
+            acted.map(|a| a.number)
         };
         let threads: Vec<String> = listed().into_iter().map(|c| c.thread).collect();
         assert_eq!(threads.len(), 2);
+
+        // Several are one action, with one Undo.
+        let both: Vec<Chosen> = threads.iter().map(|t| chosen(t)).collect();
+        mail.set_unread(both.clone(), true).unwrap();
+        assert!(listed().iter().all(|c| c.unread));
+        mail.read_all(inbox).unwrap();
+        assert!(listed().iter().all(|c| !c.unread));
+        let acted = mail.act(both, Action::Delete).unwrap().unwrap();
+        assert_eq!(acted.count, 2);
+        assert!(mail.undo(acted.number).unwrap());
+        assert_eq!(listed().len(), 2);
+        assert!(mail.empty_spam(inbox).is_err());
+        lock(&mail.accounts).push(Account {
+            address: ann.into(),
+            login: Login::Google,
+            settings: Settings::default(),
+        });
+        assert!(mail.empty_spam(inbox).is_err(), "the inbox isn't spam");
+        assert_eq!(listed().len(), 2);
+
+        // What's found says where it is, because that's what actions apply to.
+        let filter = search::Narrowed {
+            within: None,
+            unread: false,
+            files: false,
+            hidden: false,
+            keep: None,
+        };
+        let found = mail.search("bob".into(), filter.clone()).unwrap().found;
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].title, "Inbox");
+        assert!(matches!(found[0].place, Place::Folder { .. }));
+        assert!(
+            mail.search("carol".into(), filter)
+                .unwrap()
+                .found
+                .is_empty()
+        );
 
         let first = act(&threads[0]).unwrap();
         let second = act(&threads[1]).unwrap();

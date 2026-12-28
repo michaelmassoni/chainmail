@@ -75,8 +75,12 @@ data class Offer(val swipe: Swipe, val title: String, val icon: Int, val action:
 /** Null if it makes no sense in this folder: then the row doesn't move that way. */
 fun offer(swipe: Swipe, allowed: Allowed, unread: Boolean): Offer? = when (swipe) {
     Swipe.MOVE -> Offer(swipe, "Move to…", R.drawable.lu_move, null)
-    Swipe.ARCHIVE ->
-        Offer(swipe, "Archive", R.drawable.lu_archive, Action.Archive).takeIf { allowed.archive }
+    Swipe.ARCHIVE -> when {
+        allowed.archive -> Offer(swipe, "Archive", R.drawable.lu_archive, Action.Archive)
+        // Nobody archives spam, so there the same swipe deletes it.
+        allowed.notSpam -> Offer(swipe, "Delete", R.drawable.lu_trash, Action.Delete)
+        else -> null
+    }
     Swipe.DELETE ->
         Offer(swipe, "Delete", R.drawable.lu_trash, Action.Delete).takeIf { allowed.delete }
     Swipe.SPAM -> when {
@@ -124,7 +128,7 @@ fun SwipeRow(
         scope.launch { offset.snapTo(dragged) }
     }
     // Screen readers list these, since swiping means something else to them.
-    val spoken = (listOfNotNull(right, left) + others).distinctBy { it.swipe }.map {
+    val spoken = (listOfNotNull(right, left) + others).distinctBy { it.title }.map {
         CustomAccessibilityAction(it.title) { scope.launch { act(it) }; true }
     }
     Box(
@@ -167,7 +171,7 @@ private fun BoxScope.Behind(offer: Offer, onLeft: Boolean, armed: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val (back, front) = when {
         !armed -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
-        offer.swipe == Swipe.DELETE || offer.swipe == Swipe.SPAM ->
+        offer.action is Action.Delete || offer.action is Action.Spam ->
             scheme.errorContainer to scheme.onErrorContainer
         else -> scheme.primaryContainer to scheme.onPrimaryContainer
     }
@@ -207,7 +211,7 @@ fun MoveSheet(model: Model) {
                         .clickable {
                             model.moving = null
                             val action = Action.Move(folder.id)
-                            model.actLater(moving.account, moving.thread, moving.place, action)
+                            model.actLater(moving.chosen, action)
                         }
                         .padding(horizontal = 24.dp, vertical = 14.dp)
                         .padding(start = 20.dp * folder.depth.toInt().coerceAtMost(4)),

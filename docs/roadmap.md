@@ -13,8 +13,8 @@ selecting several messages, marking spam, choosing how far back to download.
 - Done: reading, with folders, conversations, HTML mail and attachments (being tried on a real phone)
 - Done: archive, delete, move, spam, with swipes and Undo (being tried on a real phone)
 - Done: writing, drafts, sharing into Satchel (being tried on a real phone)
-- Selecting several conversations at once
-- Search, preferences
+- Done: selecting several, search, emptying spam (being tried on a real phone)
+- Preferences: combined folders, how far back to download
 
 ## Later, if publishing
 - Flatpak, Google verification

@@ -3,6 +3,7 @@ package io.github.michaelmassoni.satchel
 import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -34,7 +36,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDrawerState
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -69,7 +71,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import uniffi.satchel_ffi.Conversation
 import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Listing
 import uniffi.satchel_ffi.Place
@@ -93,28 +94,20 @@ fun MailList(model: Model) {
         val bar = TopAppBarDefaults.pinnedScrollBehavior()
         Scaffold(
             Modifier.nestedScroll(bar.nestedScrollConnection),
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(model.title(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawer.open() } }) {
-                            Icon(painterResource(R.drawable.lu_menu), "Folders")
-                        }
-                    },
-                    scrollBehavior = bar,
-                )
-            },
+            topBar = { ListBar(model, bar) { scope.launch { drawer.open() } } },
             floatingActionButton = {
-                FloatingActionButton(onClick = { model.write() }) {
-                    Icon(painterResource(R.drawable.lu_compose), "New message")
+                if (model.search == null && model.picked.isEmpty()) {
+                    FloatingActionButton(onClick = { model.write() }) {
+                        Icon(painterResource(R.drawable.lu_compose), "New message")
+                    }
                 }
             },
         ) { inside ->
             Column(Modifier.padding(top = inside.calculateTopPadding()).fillMaxSize()) {
+                val search = model.search
+                if (search != null) Filters(model, search)
                 Trouble(model)
-                Coming(model)
+                if (search == null) Coming(model)
                 Permissions(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 PullToRefreshBox(model.refreshing, model::refresh, Modifier.weight(1f)) {
                     Conversations(model, inside.calculateBottomPadding())
@@ -127,19 +120,20 @@ fun MailList(model: Model) {
 @Composable
 private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
     val listing = model.listing
-    // Each place keeps its own position.
-    val state = rememberSaveable(model.place.toString(), saver = LazyListState.Saver) {
-        LazyListState()
-    }
+    val search = model.search
+    // Each place keeps its own position, and so does each search.
+    val shown = if (search == null) model.place.toString() else "search ${search.wanted()}"
+    val state = rememberSaveable(shown, saver = LazyListState.Saver) { LazyListState() }
     LaunchedEffect(state, listing) {
         snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .distinctUntilChanged()
             .collect { last ->
-                if (listing != null && last >= listing.conversations.size - 15) model.more()
+                if (search == null && listing != null && last >= listing.conversations.size - 15) model.more()
             }
     }
     // New mail shows up if you're at the top, and doesn't move the list if you aren't.
-    val first = listing?.conversations?.firstOrNull()?.let { it.account + it.thread }
+    val rows = model.rows()
+    val first = rows.firstOrNull()?.key
     val before = remember(state) { arrayOf(first) }
     SideEffect {
         // Before the new rows are laid out, so this is still where the user was.
@@ -147,46 +141,67 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
         before[0] = first
     }
     val accounts = model.accounts.orEmpty().map { it.address.lowercase() }
-    val kind = model.kindOf(model.place)
-    val allowed = remember(kind) { allowed(kind) }
-    val outgoing = kind == Kind.SENT || kind == Kind.DRAFTS
+    val selecting = model.picked.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
         state,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottom + 88.dp),
     ) {
-        if (listing == null) return@LazyColumn
-        items(listing.conversations, key = { "${it.account} ${it.thread}" }) { c ->
+        if (search != null) {
+            items(search.results?.unsent.orEmpty(), key = { "unsent ${it.id}" }) {
+                UnsentRow(it) { model.edit(it.id) }
+            }
+        } else if (listing == null) {
+            return@LazyColumn
+        } else if (model.kindOf(model.place) == Kind.SPAM && rows.isNotEmpty() && !selecting) {
+            item(key = "empty") {
+                TextButton(onClick = model::emptySpam, Modifier.padding(horizontal = 4.dp)) {
+                    Text("Empty spam")
+                }
+            }
+        }
+        items(rows, key = { it.key }) { row ->
+            val c = row.c
+            val kind = model.kindOf(row.place)
+            val allowed = remember(kind) { allowed(kind) }
+            val mixed = search?.everywhere == true || model.place is Place.All
             val marker = accounts.indexOf(c.account)
-                .takeIf { it >= 0 && model.place is Place.All }
+                .takeIf { it >= 0 && mixed && accounts.size > 1 }
                 ?.let { MARKERS[it % MARKERS.size] }
             val offers = Swipe.entries.mapNotNull { offer(it, allowed, c.unread) }
             SwipeRow(
-                right = offers.find { it.swipe == model.swipeRight },
-                left = offers.find { it.swipe == model.swipeLeft },
+                right = offers.find { it.swipe == model.swipeRight }.takeIf { !selecting },
+                left = offers.find { it.swipe == model.swipeLeft }.takeIf { !selecting },
                 others = offers,
                 act = { chosen ->
                     val action = chosen.action
+                    val one = listOf(row.chosen())
                     when {
-                        action != null -> model.act(c.account, c.thread, model.place, action)
+                        action != null -> model.act(one, action)
                         chosen.swipe == Swipe.MOVE -> {
-                            model.chooseFolder(c.account, c.thread, model.place)
+                            model.chooseFolder(one)
                             false
                         }
                         else -> {
-                            model.setUnread(c.account, c.thread, model.place, !c.unread)
+                            model.setUnread(one, !c.unread)
                             false
                         }
                     }
                 },
                 modifier = Modifier.animateItem(),
             ) {
-                ConversationRow(c, outgoing, marker) { model.open(c.account, c.thread, c.subject) }
+                ConversationRow(
+                    row,
+                    outgoing = kind == Kind.SENT || kind == Kind.DRAFTS,
+                    marker,
+                    picked = if (selecting) row.key in model.picked else null,
+                    pick = { model.pick(row) },
+                ) { model.open(c.account, c.thread, c.subject, row.place) }
             }
         }
         item(key = "end") {
-            val whole = if (listing.conversations.isEmpty()) Modifier.fillParentMaxHeight() else Modifier
-            End(model, listing, whole)
+            val whole = if (rows.isEmpty()) Modifier.fillParentMaxHeight() else Modifier
+            if (search != null) SearchEnd(model, search) else listing?.let { End(model, it, whole) }
         }
     }
 }
@@ -242,19 +257,34 @@ private fun Note(text: String) = Text(
 
 @Composable
 private fun ConversationRow(
-    c: Conversation,
+    row: Listed,
     outgoing: Boolean,
     marker: Color?,
+    /** Null unless some are being selected. */
+    picked: Boolean?,
+    pick: () -> Unit,
     open: () -> Unit,
 ) {
+    val c = row.c
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val weight = if (c.unread) FontWeight.Bold else FontWeight.Normal
     val small = MaterialTheme.typography.bodySmall
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = open)
-            .semantics { if (c.unread) stateDescription = "Unread" }
+            .combinedClickable(
+                onLongClickLabel = "Select",
+                onLongClick = pick,
+                onClick = if (picked != null) pick else open,
+            )
+            .then(
+                if (picked == true) Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                else Modifier,
+            )
+            .semantics {
+                if (c.unread) stateDescription = "Unread"
+                if (picked != null) selected = picked
+            }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -262,6 +292,10 @@ private fun ConversationRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (picked == true) {
+                val check = painterResource(R.drawable.lu_check)
+                Icon(check, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
+            }
             if (c.unread) Dot(MaterialTheme.colorScheme.primary)
             Text(
                 if (outgoing) "To ${c.recipients}" else c.from,
@@ -301,6 +335,9 @@ private fun ConversationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            row.title?.let {
+                Text(it, Modifier.widthIn(max = 120.dp), dim, maxLines = 1, style = small)
+            }
             marker?.let { Dot(it) }
         }
     }

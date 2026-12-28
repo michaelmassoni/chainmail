@@ -3,7 +3,7 @@
 
 use satchel_core::accounts::Account;
 use satchel_core::compose::{self, Draft, File};
-use satchel_core::store::{OutgoingState, View};
+use satchel_core::store::{Outgoing, OutgoingState, View};
 use satchel_core::{Error, message};
 
 use crate::{Place, Problem, Result, Satchel, lock};
@@ -287,7 +287,7 @@ impl Satchel {
             message.message_id,
         )?;
         // Before this one is held, or it would be let go along with the last.
-        store.release()?;
+        self.let_go(&mut latest, &store)?;
         if !store.queue(id, &built)? {
             return Err(on_its_way());
         }
@@ -296,23 +296,8 @@ impl Satchel {
 
     /// Drafts, and messages that haven't gone, newest first.
     pub fn unsent(&self) -> Result<Vec<Unsent>> {
-        let list = lock(&self.store).unsent()?.into_iter().map(|m| Unsent {
-            id: m.id,
-            account: m.account,
-            to: m.draft.to,
-            subject: m.draft.subject,
-            date: m.updated,
-            progress: match m.state {
-                OutgoingState::Draft => Progress::Draft,
-                OutgoingState::Queued => Progress::Waiting,
-                OutgoingState::Sending | OutgoingState::Sent => Progress::Sending,
-                OutgoingState::Failed => Progress::Failed,
-                OutgoingState::Unsure => Progress::Unsure,
-            },
-            problem: m.problem,
-            has_files: m.has_files,
-        });
-        Ok(list.collect())
+        let list = lock(&self.store).unsent()?;
+        Ok(list.into_iter().map(unsent).collect())
     }
 
     /// People who may be meant by what's being typed at `cursor`, in characters.
@@ -425,6 +410,25 @@ impl Satchel {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn unsent(m: Outgoing) -> Unsent {
+    Unsent {
+        id: m.id,
+        account: m.account,
+        to: m.draft.to,
+        subject: m.draft.subject,
+        date: m.updated,
+        progress: match m.state {
+            OutgoingState::Draft => Progress::Draft,
+            OutgoingState::Queued => Progress::Waiting,
+            OutgoingState::Sending | OutgoingState::Sent => Progress::Sending,
+            OutgoingState::Failed => Progress::Failed,
+            OutgoingState::Unsure => Progress::Unsure,
+        },
+        problem: m.problem,
+        has_files: m.has_files,
     }
 }
 

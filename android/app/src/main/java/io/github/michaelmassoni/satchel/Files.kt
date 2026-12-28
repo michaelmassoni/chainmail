@@ -1,9 +1,11 @@
 package io.github.michaelmassoni.satchel
 
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -96,6 +98,41 @@ fun saveAttachment(model: Model, message: Long, a: Attachment, to: Uri) = model.
         }
     } ?: return@withMail
     model.say("Saved")
+}
+
+/** Saves them all in Downloads. Android gives a second file of the same name a number. */
+fun saveAll(model: Model, message: Long, files: List<Attachment>) = model.withMail { mail ->
+    val resolver = model.app.contentResolver
+    var saved = 0
+    for (a in files) {
+        val part = File.createTempFile("save", null, model.app.cacheDir)
+        model.io {
+            val about = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, a.name)
+                put(MediaStore.Downloads.MIME_TYPE, typeOf(a))
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            var to: Uri? = null
+            try {
+                mail.saveAttachment(message, a.index, part.path)
+                to = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, about)
+                val out = to?.let { resolver.openOutputStream(it) }
+                checkNotNull(out) { "${a.name} couldn't be saved" }
+                    .use { part.inputStream().use { from -> from.copyTo(it) } }
+                about.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(to, about, null, null)
+                saved++
+            } catch (e: Exception) {
+                // Half a file is no use to anyone.
+                to?.let { resolver.delete(it, null, null) }
+                throw e
+            } finally {
+                part.delete()
+            }
+        }
+    }
+    if (saved == files.size) model.say("$saved files saved in Downloads")
+    else model.say("Only $saved of ${files.size} files were saved in Downloads")
 }
 
 /** Opens web links in the browser and mail links here, and does nothing else. */
