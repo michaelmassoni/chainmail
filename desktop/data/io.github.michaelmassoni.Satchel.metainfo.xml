@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.michaelmassoni.Satchel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Satchel</name>
+  <summary>Email, and nothing else</summary>
+  <developer id="io.github.michaelmassoni">
+    <name>Michael Massoni</name>
+  </developer>
+  <description>
+    <p>
+      Satchel is a small email app that looks at home on your desktop. It has no calendar, chat,
+      feeds or tracking.
+    </p>
+    <ul>
+      <li>One inbox for all your accounts</li>
+      <li>Gmail through your browser, and other providers over IMAP and SMTP</li>
+      <li>Conversations, search, and folders inside folders</li>
+      <li>Remote pictures stay blocked until you allow them</li>
+      <li>Moving, deleting and sending can be undone</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.michaelmassoni.Satchel.desktop</launchable>
+  <url type="homepage">https://github.com/michaelmassoni/satchel</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-28"/>
+  </releases>
+</component>

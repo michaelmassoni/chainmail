@@ -9,4 +9,6 @@ selecting several messages.
 - Fix what comes up while using it instead of Thunderbird
 
 ## Later, if publishing
-- Flatpak, app store details, check the name is free, Google verification
+- Flatpak, Google verification
+- Screen readers may not reach formatted mail: WebKit reports it can't connect to the accessibility bus
+- The name is free on Flathub and among Linux mail apps, as of 2026-12-28

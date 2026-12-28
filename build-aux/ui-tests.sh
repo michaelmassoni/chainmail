@@ -15,6 +15,8 @@ trap 'for d in $displays; do kill "$d" || true; done; rm -rf "$tmp"' EXIT
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/applications"
+# The app's own icon, as if installed.
+export XDG_DATA_DIRS="$PWD/desktop/data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GDK_BACKEND=wayland GTK_A11Y=none
 # Without this, portals on the real session bus would open test files on the real desktop.
 export DBUS_SESSION_BUS_ADDRESS=disabled: GDK_DEBUG=no-portals ADW_DEBUG_COLOR_SCHEME=prefer-dark
@@ -59,6 +61,7 @@ shots() { # which display; in each, shots that change what others show come last
       shot sender 1100x760 0 SATCHEL_SHOW=sender
       shot select 1100x760 9999 SATCHEL_SHOW=select
       shot shortcuts 1100x760 9999 SATCHEL_SHOW=shortcuts
+      shot about 1100x760 9999 SATCHEL_SHOW=about
       shot not-found 1100x760 9999 SATCHEL_SHOW=not-found
       shot reply 1100x760 0 SATCHEL_SHOW=reply
       shot mail-link 1100x760 9999 A= "mailto:bob@example.com?subject=Hello%20there"

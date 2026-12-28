@@ -193,6 +193,7 @@ fn build(
     menu.append_section(None, &section);
     let section = gio::Menu::new();
     section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+    section.append(Some("About Satchel"), Some("win.about"));
     section.append(Some("Quit"), Some("app.quit"));
     menu.append_section(None, &section);
     let side_header = adw::HeaderBar::builder()
@@ -377,6 +378,7 @@ impl App {
         action("add-account", |this| setup::open(this, None));
         action("search", App::start_search);
         action("shortcuts", App::show_shortcuts);
+        action("about", App::show_about);
         action("quit", App::quit);
         action("quit-now", App::quit_now);
         action("select", App::toggle_selecting);
@@ -689,6 +691,26 @@ impl App {
         self.mark_read(&thread.account, &thread.thread, view);
     }
 
+    fn show_about(self: &Rc<Self>) {
+        let about = adw::AboutDialog::builder()
+            .application_name("Satchel")
+            .application_icon(crate::APP_ID)
+            .developer_name("Michael Massoni")
+            .version(env!("CARGO_PKG_VERSION"))
+            .comments("Email, and nothing else.")
+            .license_type(gtk::License::Gpl30)
+            .build();
+        about.add_legal_section(
+            "Icons",
+            Some("Lucide"),
+            gtk::License::Custom,
+            Some(&glib::markup_escape_text(include_str!(
+                "../data/symbolic/LICENSE-lucide"
+            ))),
+        );
+        about.present(Some(&self.window));
+    }
+
     fn load_older(&self) {
         if self.search.text().is_some() {
             return;
@@ -928,6 +950,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             });
         }
         Ok("shortcuts") => app.show_shortcuts(),
+        Ok("about") => app.show_about(),
         Ok(menu @ ("move" | "sender" | "trust")) => {
             let (weak, menu) = (Rc::downgrade(app), menu.to_owned());
             glib::timeout_add_local_once(Duration::from_millis(1000), move || {

@@ -24,6 +24,7 @@
         postInstall = ''
           install -Dm644 desktop/data/symbolic/LICENSE-lucide $out/share/licenses/satchel/LICENSE-lucide
           install -Dm644 desktop/data/${id}.desktop $out/share/applications/${id}.desktop
+          install -Dm644 desktop/data/${id}.metainfo.xml $out/share/metainfo/${id}.metainfo.xml
           cp -r desktop/data/icons $out/share/icons
         '';
         meta = {
