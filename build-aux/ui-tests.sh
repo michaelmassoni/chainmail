@@ -8,13 +8,13 @@ cargo test -q -p satchel --no-run
 cargo build -q -p satchel
 
 tmp=$(mktemp -d)
-weston=
-trap '[ -z "$weston" ] || kill "$weston"; rm -rf "$tmp"' EXIT
+displays=
+trap 'for d in $displays; do kill "$d" || true; done; rm -rf "$tmp"' EXIT
 # Everything here is separate from the real desktop's settings, apps and open files.
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME/applications"
-export WAYLAND_DISPLAY=satchel-test GDK_BACKEND=wayland GTK_A11Y=none
+export GDK_BACKEND=wayland GTK_A11Y=none
 # Without this, portals on the real session bus would open test files on the real desktop.
 export DBUS_SESSION_BUS_ADDRESS=disabled: GDK_DEBUG=no-portals ADW_DEBUG_COLOR_SCHEME=prefer-dark
 
@@ -32,31 +32,67 @@ END
 printf '[Default Applications]\napplication/pdf=viewer.desktop\napplication/x-desktop=viewer.desktop\n' \
   > "$XDG_CONFIG_HOME/mimeapps.list"
 
-weston --backend=headless --renderer=gl --socket=satchel-test --width=1400 --height=900 \
-  --idle-time=0 > "$tmp/weston.log" 2>&1 &
-weston=$!
-for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/satchel-test" ] && break; sleep 0.1; done
+# Each set of windows gets a display of its own: covered windows aren't drawn.
+for name in test one two three; do
+  weston --backend=headless --renderer=gl --socket="$name" --width=1400 --height=900 \
+    --idle-time=0 > "$tmp/weston-$name.log" 2>&1 &
+  displays="$displays $!"
+done
+for name in test one two three; do
+  for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/$name" ] && break; sleep 0.1; done
+done
 
-shots() {
-  cargo run -q -p satchel-core --example demo -- "$tmp/demo" 60
-  shot() { # name, size, conversation, extra setting
-    env SATCHEL_DATA="$tmp/demo" SATCHEL_SIZE="$2" SATCHEL_OPEN="$3" "${4:-A=}" \
-      SATCHEL_SCREENSHOT="$1.png" timeout 30 "$CARGO_TARGET_DIR/debug/satchel" 2>&1 | grep -E 'failed|CRITICAL|panicked' || true
-  }
-  shot "$1/thread" 1100x760 0
-  shot "$1/html" 1100x760 2
-  shot "$1/narrow" 420x720 9999
-  shot "$1/not-found" 1100x760 9999 SATCHEL_SHOW=not-found
-  shot "$1/new-folder" 1100x760 9999 SATCHEL_SHOW=new-folder
-  shot "$1/move" 1100x760 0 SATCHEL_SHOW=move
-  printf '["ann@example.org\\u001fPersonal","ann.example@gmail.com"]' > "$tmp/demo/data/collapsed.json"
-  shot "$1/attachment" 1100x760 1
+shot() { # name, size, conversation, extra setting, mail link
+  env SATCHEL_DATA="$tmp/$WAYLAND_DISPLAY" SATCHEL_SIZE="$2" SATCHEL_OPEN="$3" "${4:-A=}" \
+    SATCHEL_SCREENSHOT="$out/$1.png" timeout 30 "$CARGO_TARGET_DIR/debug/satchel" ${5:+"$5"} 2>&1 \
+    | grep -E 'failed$|panicked' || true
+}
+shots() { # which display; in each, shots that change what others show come last
+  export WAYLAND_DISPLAY="$1"
+  cargo run -q -p satchel-core --example demo -- "$tmp/$1" 60
+  case "$1" in
+    one)
+      shot thread 1100x760 0
+      shot move 1100x760 0 SATCHEL_SHOW=move
+      shot sender 1100x760 0 SATCHEL_SHOW=sender
+      shot not-found 1100x760 9999 SATCHEL_SHOW=not-found
+      shot reply 1100x760 0 SATCHEL_SHOW=reply
+      shot mail-link 1100x760 9999 A= "mailto:bob@example.com?subject=Hello%20there"
+      ;;
+    two)
+      shot html 1100x760 2
+      shot trust 1100x760 2 SATCHEL_SHOW=trust
+      shot new-folder 1100x760 9999 SATCHEL_SHOW=new-folder
+      shot rename 1100x760 9999 SATCHEL_SHOW=rename
+      shot move-folder 1100x760 9999 SATCHEL_SHOW=move-folder
+      printf '["ann@example.org\\u001fPersonal","ann.example@gmail.com"]' \
+        > "$tmp/two/data/collapsed.json"
+      shot attachment 1100x760 1
+      ;;
+    three)
+      shot narrow 420x720 9999
+      shot preferences 1100x760 9999 SATCHEL_SHOW=preferences
+      shot accounts 1100x760 9999 SATCHEL_SHOW=accounts
+      shot suggest 1100x760 9999 SATCHEL_SHOW=suggest
+      shot forward 1100x760 1 SATCHEL_SHOW=forward
+      shot combined 1100x760 9999 SATCHEL_SHOW=combined
+      ;;
+  esac
 }
 cargo build -q -p satchel-core --example demo
-if [ $# -gt 0 ]; then shots "$(realpath "$1")" & shots=$!; else shots=; fi
+lanes=
+if [ $# -gt 0 ]; then
+  out=$(realpath "$1")
+  for name in one two three; do
+    shots "$name" &
+    lanes="$lanes $!"
+  done
+fi
+export WAYLAND_DISPLAY=test
 cargo run -q -p satchel-core --example demo -- "$tmp/test" 20
 status=0
 SATCHEL_DATA="$tmp/test" cargo test -p satchel -- --include-ignored > "$tmp/tests.log" 2>&1 || status=$?
+for lane in $lanes; do wait "$lane"; done
 cat "$tmp/tests.log"
 # WebKitGTK 2.54 sometimes aborts while the test program exits, after every test has passed. The
 # app avoids this (see `leave` in main.rs) but the test runner can't. Anything else is a failure.
@@ -64,4 +100,3 @@ if [ "$status" -ne 0 ]; then
   grep -q '^test result: ok\.' "$tmp/tests.log" && grep -q 'signal: 6' "$tmp/tests.log" || exit "$status"
   echo "note: WebKit aborted on exit, after all tests passed"
 fi
-[ -z "$shots" ] || wait "$shots"

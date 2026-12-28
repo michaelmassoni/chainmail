@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, pango};
+use gtk::{gdk, gio, glib, pango};
 use satchel_core::store::{Folder, Role, View};
 
-use crate::list::marker_classes;
+use crate::list::{Dragged, marker_classes};
 
 pub enum Choice {
     Show(View),
@@ -16,12 +16,18 @@ pub enum Choice {
         account: String,
         inside: Option<i64>,
     },
+    Rename(i64),
+    MoveFolder(i64),
+    /// A conversation was dropped on a folder.
+    Drop(Dragged, i64),
 }
 
 /// Told which lines are closed, to save it.
 type Toggled = Rc<dyn Fn(&[String])>;
 /// The account that was right-clicked, and the folder if it was one.
-type Place = (String, Option<i64>);
+type Clicked = (String, Option<i64>);
+/// Everything that's listed: accounts, how many unsent messages, and whether to combine folders.
+type Shown = (Vec<(String, Vec<Folder>)>, u32, bool);
 
 struct Line {
     row: gtk::ListBoxRow,
@@ -37,6 +43,8 @@ struct Line {
     unread: u32,
     /// Whether its unread mail counts towards its account's.
     inbox: bool,
+    /// One of your own folders, which can be renamed and moved.
+    own: bool,
 }
 
 #[derive(Default)]
@@ -97,7 +105,8 @@ pub struct Sidebar {
     list: gtk::ListBox,
     state: Rc<RefCell<State>>,
     toggled: Toggled,
-    shown: RefCell<Vec<(String, Vec<Folder>)>>,
+    chosen: Rc<dyn Fn(Choice)>,
+    shown: RefCell<Shown>,
 }
 
 impl Sidebar {
@@ -118,7 +127,7 @@ impl Sidebar {
             closed,
             ..State::default()
         }));
-        let chosen = Rc::new(chosen);
+        let chosen: Rc<dyn Fn(Choice)> = Rc::new(chosen);
         let toggled: Toggled = Rc::new(toggled);
         let (rows, choose, toggle) = (state.clone(), chosen.clone(), toggled.clone());
         list.connect_row_activated(move |_, row| {
@@ -136,20 +145,21 @@ impl Sidebar {
                 _ => {}
             }
         });
-        right_click(&widget, &list, &state, chosen);
+        right_click(&widget, &list, &state, chosen.clone());
         Self {
             widget,
             list,
             state,
             toggled,
+            chosen,
             shown: RefCell::default(),
         }
     }
 
-    pub fn set(&self, accounts: Vec<(String, Vec<Folder>)>, view: View) {
-        if self.list.first_child().is_none() || *self.shown.borrow() != accounts {
-            self.rebuild(&accounts);
-            self.shown.replace(accounts);
+    pub fn set(&self, shown: Shown, view: View) {
+        if self.list.first_child().is_none() || *self.shown.borrow() != shown {
+            self.rebuild(&shown);
+            self.shown.replace(shown);
         }
         let position = self
             .state
@@ -161,7 +171,7 @@ impl Sidebar {
         self.list.select_row(row.as_ref());
     }
 
-    fn rebuild(&self, accounts: &[(String, Vec<Folder>)]) {
+    fn rebuild(&self, (accounts, unsent, combined): &Shown) {
         self.list.remove_all();
         let inboxes = accounts.iter().flat_map(|(_, folders)| folders);
         let unread = inboxes
@@ -170,11 +180,29 @@ impl Sidebar {
             .sum();
         let mut lines = vec![line(
             row("satchel-inbox-symbolic", "All Inboxes", 0),
-            Some(View::AllInboxes),
+            Some(View::All(Role::Inbox)),
             "",
             0,
             unread,
         )];
+        if *combined {
+            let key = "combined".to_owned();
+            let all = &mut lines[0];
+            content(&all.row).append(&self.toggle_button(&all.arrow, &key));
+            all.key = Some(key);
+            for (role, title) in COMBINED {
+                let exists =
+                    |(_, folders): &(String, Vec<Folder>)| folders.iter().any(|f| f.role == role);
+                if accounts.iter().any(exists) {
+                    let row = row(icon(role), title, 0);
+                    lines.push(line(row, Some(View::All(role)), "", 1, 0));
+                }
+            }
+        }
+        if *unsent > 0 {
+            let row = row("satchel-sent-symbolic", "Unsent", 0);
+            lines.push(line(row, Some(View::Unsent), "", 0, *unsent));
+        }
         for (n, (address, folders)) in accounts.iter().enumerate() {
             let mut account = line(heading(address, n), None, address, 0, 0);
             account.key = Some(address.clone());
@@ -190,6 +218,11 @@ impl Sidebar {
                 let view = View::Folder(f.id);
                 let mut line = line(row, Some(view), address, f.depth + 1, unread);
                 line.inbox = f.role == Role::Inbox;
+                if !matches!(f.role, Role::Drafts | Role::Sent) {
+                    line.row.add_css_class("takes-mail");
+                    line.row.add_controller(self.drop_target(f));
+                }
+                line.own = f.role == Role::Other;
                 if folders.get(n + 1).is_some_and(|next| next.depth > f.depth) {
                     let key = format!("{address}\u{1f}{}", f.name);
                     content(&line.row).append(&self.toggle_button(&line.arrow, &key));
@@ -203,6 +236,32 @@ impl Sidebar {
         }
         self.state.borrow_mut().lines = lines;
         self.state.borrow().arrange();
+    }
+
+    /// Lets conversations from the same account be dropped on a folder.
+    fn drop_target(&self, folder: &Folder) -> gtk::DropTarget {
+        let target =
+            gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+        // So the account can be checked while hovering, not only on letting go.
+        target.set_preload(true);
+        let account = folder.account.clone();
+        target.connect_value_notify(move |target| {
+            let dragged = target.value().and_then(|v| dragged(&v));
+            if dragged.is_some_and(|d| d.account != account) {
+                target.reject();
+            }
+        });
+        let (chosen, account, id) = (self.chosen.clone(), folder.account.clone(), folder.id);
+        target.connect_drop(move |_, value, _, _| {
+            match dragged(value).filter(|d| d.account == account) {
+                Some(dragged) => {
+                    chosen(Choice::Drop(dragged, id));
+                    true
+                }
+                None => false,
+            }
+        });
+        target
     }
 
     fn toggle_button(&self, arrow: &gtk::Image, key: &str) -> gtk::Button {
@@ -221,17 +280,40 @@ impl Sidebar {
     }
 }
 
-/// Offers a new folder in the account or folder that was right-clicked.
+const COMBINED: [(Role, &str); 5] = [
+    (Role::Drafts, "All Drafts"),
+    (Role::Sent, "All Sent"),
+    (Role::Archive, "All Archive"),
+    (Role::Junk, "All Spam"),
+    (Role::Trash, "All Trash"),
+];
+
+/// The name of a view that isn't a folder.
+pub fn title(view: View) -> &'static str {
+    match view {
+        View::Unsent => "Unsent",
+        View::All(role) => COMBINED
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map_or("All Inboxes", |(_, title)| title),
+        View::Folder(_) => "",
+    }
+}
+
+fn dragged(value: &glib::Value) -> Option<Dragged> {
+    let object = value.get::<glib::BoxedAnyObject>().ok()?;
+    let dragged = object.try_borrow::<Dragged>().ok()?;
+    Some(dragged.clone())
+}
+
+/// Offers what can be done with the account or folder that was right-clicked.
 fn right_click(
     widget: &gtk::ScrolledWindow,
     list: &gtk::ListBox,
     state: &Rc<RefCell<State>>,
-    chosen: Rc<impl Fn(Choice) + 'static>,
+    chosen: Rc<dyn Fn(Choice)>,
 ) {
-    let menu = gio::Menu::new();
-    menu.append(Some("New Folder…"), Some("sidebar.new-folder"));
     let popover = gtk::PopoverMenu::builder()
-        .menu_model(&menu)
         .has_arrow(false)
         .halign(gtk::Align::Start)
         .build();
@@ -239,17 +321,24 @@ fn right_click(
     let owned = popover.clone();
     widget.connect_destroy(move |_| owned.unparent());
 
-    let clicked: Rc<RefCell<Option<Place>>> = Rc::default();
-    let action = gio::SimpleAction::new("new-folder", None);
-    let target = clicked.clone();
-    action.connect_activate(move |_, _| {
-        let target = target.borrow().clone();
-        if let Some((account, inside)) = target {
-            chosen(Choice::NewFolder { account, inside });
-        }
-    });
+    let clicked: Rc<RefCell<Option<Clicked>>> = Rc::default();
     let actions = gio::SimpleActionGroup::new();
-    actions.add_action(&action);
+    let add = |name: &str, choice: fn(Clicked) -> Option<Choice>| {
+        let action = gio::SimpleAction::new(name, None);
+        let (clicked, chosen) = (clicked.clone(), chosen.clone());
+        action.connect_activate(move |_, _| {
+            let target = clicked.borrow().clone();
+            if let Some(choice) = target.and_then(choice) {
+                chosen(choice);
+            }
+        });
+        actions.add_action(&action);
+    };
+    add("new-folder", |(account, inside)| {
+        Some(Choice::NewFolder { account, inside })
+    });
+    add("rename", |(_, folder)| folder.map(Choice::Rename));
+    add("move", |(_, folder)| folder.map(Choice::MoveFolder));
     widget.insert_action_group("sidebar", Some(&actions));
 
     let gesture = gtk::GestureClick::builder()
@@ -266,13 +355,20 @@ fn right_click(
             .get(row.index() as usize)
             .filter(|l| !l.account.is_empty())
             .map(|l| match l.view {
-                Some(View::Folder(id)) => (l.account.clone(), Some(id)),
-                _ => (l.account.clone(), None),
+                Some(View::Folder(id)) => ((l.account.clone(), Some(id)), l.own),
+                _ => ((l.account.clone(), None), false),
             });
-        if target.is_none() {
+        let Some((target, own)) = target else {
             return;
+        };
+        clicked.replace(Some(target));
+        let menu = gio::Menu::new();
+        menu.append(Some("New Folder…"), Some("sidebar.new-folder"));
+        if own {
+            menu.append(Some("Rename…"), Some("sidebar.rename"));
+            menu.append(Some("Move To…"), Some("sidebar.move"));
         }
-        clicked.replace(target);
+        popover.set_menu_model(Some(&menu));
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let point = gtk::graphene::Point::new(x as f32, y as f32);
         if let Some(parent) = popover.parent()
@@ -305,6 +401,7 @@ fn line(row: gtk::ListBoxRow, view: Option<View>, account: &str, level: u32, unr
         count,
         unread,
         inbox: false,
+        own: false,
     }
 }
 
@@ -403,10 +500,18 @@ mod tests {
                 ("bob".to_owned(), vec![folder(5, "bob", "Inbox", 0, 2)]),
             ]
         };
+        let accounts = |unread| (accounts(unread), 0, false);
         let saved: Rc<RefCell<Vec<String>>> = Rc::default();
         let save = saved.clone();
-        let sidebar = Sidebar::new(vec![], |_| (), move |c| *save.borrow_mut() = c.to_vec());
-        sidebar.set(accounts(2), View::AllInboxes);
+        let dropped: Rc<RefCell<Vec<(Dragged, i64)>>> = Rc::default();
+        let drops = dropped.clone();
+        let choose = move |choice| {
+            if let Choice::Drop(what, folder) = choice {
+                drops.borrow_mut().push((what, folder));
+            }
+        };
+        let sidebar = Sidebar::new(vec![], choose, move |c| *save.borrow_mut() = c.to_vec());
+        sidebar.set(accounts(2), View::All(Role::Inbox));
         // All Inboxes, ann, Inbox, Personal, Medical, Receipts, bob, Inbox
         let visible = || -> Vec<i32> {
             (0..8)
@@ -437,7 +542,7 @@ mod tests {
         assert_eq!(visible(), [0, 1, 6, 7]);
         assert_eq!(count(1), (true, "2".into()), "only the inbox");
 
-        sidebar.set(accounts(3), View::AllInboxes); // new mail arrives
+        sidebar.set(accounts(3), View::All(Role::Inbox)); // new mail arrives
         assert_eq!(visible(), [0, 1, 6, 7], "stays hidden");
         assert_eq!(count(1), (true, "3".into()));
         click_account();
@@ -445,5 +550,42 @@ mod tests {
         click_arrow();
         assert_eq!(visible().len(), 8);
         assert!(saved.borrow().is_empty());
+
+        // Dropping mail on Medical moves it there, but not from another account.
+        let row = sidebar.list.row_at_index(4).unwrap();
+        let controllers = row.observe_controllers();
+        let target = (0..controllers.n_items())
+            .find_map(|n| controllers.item(n).and_downcast::<gtk::DropTarget>())
+            .unwrap();
+        let drop = |account: &str| {
+            let what = Dragged {
+                account: account.into(),
+                thread: "t".into(),
+            };
+            let value = glib::BoxedValue(glib::BoxedAnyObject::new(what).to_value());
+            target.emit_by_name::<bool>("drop", &[&value, &1.0, &1.0])
+        };
+        assert!(!drop("bob"));
+        assert!(drop("ann"));
+        assert_eq!(dropped.borrow().len(), 1);
+        assert_eq!(dropped.borrow()[0].1, 3);
+
+        // Combined folders appear only if asked for, under All Inboxes.
+        let (mut list, _, _) = accounts(0);
+        list[1].1.push(Folder {
+            role: Role::Sent,
+            ..folder(9, "bob", "Sent", 0, 0)
+        });
+        sidebar.set((list, 2, true), View::All(Role::Sent));
+        let views: Vec<_> = sidebar.state.borrow().lines[..4]
+            .iter()
+            .map(|l| l.view)
+            .collect();
+        let sent = Some(View::All(Role::Sent));
+        assert_eq!(
+            views[..3],
+            [Some(View::All(Role::Inbox)), sent, Some(View::Unsent)]
+        );
+        assert_eq!(sidebar.list.selected_row().unwrap().index(), 1);
     }
 }

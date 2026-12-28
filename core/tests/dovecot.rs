@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use satchel_core::accounts::{Account, Login, Paths, Security};
 use satchel_core::engine::Engine;
-use satchel_core::imap::Imap;
+use satchel_core::imap::{Imap, Place};
 use satchel_core::store::{Role, Store, Target, View};
 use satchel_core::sync::{self, Options};
 use satchel_core::{Error, Secret, actions};
@@ -164,7 +164,7 @@ fn subjects(store: &Mutex<Store>) -> Vec<String> {
     let mut list: Vec<String> = store
         .lock()
         .unwrap()
-        .threads(View::AllInboxes)
+        .threads(View::All(Role::Inbox))
         .unwrap()
         .into_iter()
         .map(|t| t.subject)
@@ -200,7 +200,11 @@ async fn follows_what_happens_on_the_server() {
     other.append("Sent", &mail(4, Some(3))).await.unwrap();
     run(&mut imap, &store, 50).await;
     assert_eq!(subjects(&store), ["Message 1", "Message 3"]);
-    let threads = store.lock().unwrap().threads(View::AllInboxes).unwrap();
+    let threads = store
+        .lock()
+        .unwrap()
+        .threads(View::All(Role::Inbox))
+        .unwrap();
     let find = |s: &str| threads.iter().find(|t| t.subject == s).unwrap();
     assert!(!find("Message 1").unread);
     assert!(find("Message 3").unread);
@@ -335,7 +339,7 @@ async fn your_changes_reach_the_server() {
         .await
         .unwrap();
     run(&mut imap, &store, 50).await;
-    let all = View::AllInboxes;
+    let all = View::All(Role::Inbox);
     let thread = |subject: &str| {
         let threads = store.lock().unwrap().threads(all).unwrap();
         let found = threads.into_iter().find(|t| t.subject == subject);
@@ -397,7 +401,11 @@ async fn a_repeated_or_outdated_change_is_harmless() {
     imap.command("CREATE Work").await.unwrap();
     imap.append("Work", &mail(3, None)).await.unwrap();
     run(&mut imap, &store, 50).await;
-    let threads = store.lock().unwrap().threads(View::AllInboxes).unwrap();
+    let threads = store
+        .lock()
+        .unwrap()
+        .threads(View::All(Role::Inbox))
+        .unwrap();
     let trash = |thread: &str, view| {
         let s = store.lock().unwrap();
         s.move_thread(ANN, thread, view, Target::Trash).unwrap();
@@ -406,7 +414,7 @@ async fn a_repeated_or_outdated_change_is_harmless() {
     };
 
     // The server moved it, but the connection dropped before we heard.
-    let batch = trash(&threads[0].thread, View::AllInboxes);
+    let batch = trash(&threads[0].thread, View::All(Role::Inbox));
     let mut other = server.connect().await;
     other.command("CREATE Trash").await.unwrap();
     other.select("INBOX").await.unwrap();
@@ -515,17 +523,22 @@ fn the_engine_keeps_both_sides_in_step() {
             imap: nowhere.clone(),
             smtp: nowhere,
         },
+        settings: Default::default(),
     };
     let port = server.port;
     let connections = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let count = connections.clone();
-    engine.start_with(account, move || {
-        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        async move {
-            let stream = TcpStream::connect(("127.0.0.1", port)).await?;
-            Imap::login(stream, ANN, &Secret::new("secret")).await
-        }
-    });
+    engine.start_with(
+        account,
+        move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+                Imap::login(stream, ANN, &Secret::new("secret")).await
+            }
+        },
+        || async { Err(Error::Disconnected) },
+    );
     let made = || connections.load(std::sync::atomic::Ordering::SeqCst);
     // The interface's own view of the store.
     let store = Store::open(&paths.database()).unwrap();
@@ -536,7 +549,7 @@ fn the_engine_keeps_both_sides_in_step() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let inbox = || store.threads(View::AllInboxes).unwrap();
+    let inbox = || store.threads(View::All(Role::Inbox)).unwrap();
     until("first sync", &mut || inbox().len() == 1);
     std::thread::sleep(Duration::from_millis(700)); // by now it's waiting for news
 
@@ -547,7 +560,7 @@ fn the_engine_keeps_both_sides_in_step() {
 
     let thread = inbox()[0].thread.clone();
     store
-        .move_thread(ANN, &thread, View::AllInboxes, Target::Trash)
+        .move_thread(ANN, &thread, View::All(Role::Inbox), Target::Trash)
         .unwrap();
     engine.refresh();
     std::thread::sleep(Duration::from_millis(500));
@@ -558,6 +571,28 @@ fn the_engine_keeps_both_sides_in_step() {
     until("the move", &mut || store.waiting().unwrap() == 0);
     assert_eq!(runtime.block_on(on_server(&server, "Trash", "ALL")), 1);
     assert_eq!(made(), 1, "all on one connection");
+
+    // Renaming keeps the messages, and brings folders inside along.
+    let mut imap = runtime.block_on(server.connect());
+    let old = runtime.block_on(imap.create(None, "Trips")).unwrap();
+    runtime.block_on(imap.create(Some(&old), "2026")).unwrap();
+    let inside = runtime.block_on(imap.rename(&old, &Place::Inside(old.clone()), "x"));
+    assert!(matches!(inside, Err(Error::BadFolderName(_))));
+    let (new, separator) = runtime
+        .block_on(imap.rename(&old, &Place::Inside("Trash".into()), "Übersee"))
+        .unwrap();
+    assert_eq!(separator, "/");
+    let names = runtime.block_on(imap.folders()).unwrap();
+    assert!(names.iter().any(|(n, _, _)| *n == format!("{new}/2026")));
+    assert!(!names.iter().any(|(n, _, _)| n.starts_with("Trips")));
+    let (same, _) = runtime
+        .block_on(imap.rename(&new, &Place::Same, "Abroad"))
+        .unwrap();
+    assert_eq!(same, "Trash/Abroad");
+    let (top, _) = runtime
+        .block_on(imap.rename(&same, &Place::Top, "Abroad"))
+        .unwrap();
+    assert_eq!(top, "Abroad");
 
     // It mustn't be busy while nothing happens, and must come back if it's cut off.
     std::thread::sleep(Duration::from_millis(500));
@@ -575,4 +610,173 @@ fn the_engine_keeps_both_sides_in_step() {
     engine.refresh();
     until("reconnecting", &mut || inbox().len() == 2);
     assert!((2..=3).contains(&made()), "{} connections", made());
+}
+
+/// What the pretend outgoing server does with the next message.
+#[derive(Clone, Copy)]
+enum Mood {
+    Accept,
+    Refuse,
+    /// Takes the whole message, then vanishes without a word.
+    Vanish,
+}
+
+/// A pretend outgoing mail server. Returns its port and the messages it has taken.
+fn outgoing_server(mood: std::sync::Arc<Mutex<Mood>>) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let list = taken.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut out = stream.unwrap();
+            let mut lines = BufReader::new(out.try_clone().unwrap()).lines();
+            let mut say = |text: &str| out.write_all(format!("{text}\r\n").as_bytes());
+            let _ = say("220 hello");
+            let mut recipients = String::new();
+            while let Some(Ok(line)) = lines.next() {
+                let mood = *mood.lock().unwrap();
+                let _ = match line.split([' ', ':']).next().unwrap() {
+                    "RCPT" if matches!(mood, Mood::Refuse) => say("550 no such person"),
+                    "RCPT" => {
+                        recipients += &line;
+                        say("250 ok")
+                    }
+                    "DATA" => {
+                        say("354 go on").unwrap();
+                        let text: Vec<String> = lines
+                            .by_ref()
+                            .map_while(|l| l.ok().filter(|l| l != "."))
+                            .collect();
+                        let all = format!("{recipients}\n{}", text.join("\n"));
+                        list.lock().unwrap().push(all);
+                        if matches!(mood, Mood::Vanish) {
+                            break;
+                        }
+                        say("250 taken")
+                    }
+                    "QUIT" => {
+                        let _ = say("221 bye");
+                        break;
+                    }
+                    _ => say("250 ok"),
+                };
+            }
+        }
+    });
+    (port, taken)
+}
+
+#[test]
+fn messages_are_sent_once_and_copied_to_sent() {
+    use satchel_core::compose::{self, Draft};
+    use satchel_core::smtp::Mailer;
+    use satchel_core::store::OutgoingState;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = Server::start("sending");
+    drop(runtime.block_on(server.connect()));
+    let mood = std::sync::Arc::new(Mutex::new(Mood::Accept));
+    let (smtp, taken) = outgoing_server(mood.clone());
+    let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
+    let (mut engine, _events) = Engine::new(paths.clone()).unwrap();
+    let nowhere = satchel_core::accounts::Server {
+        host: String::new(),
+        port: 0,
+        security: Security::Tls,
+    };
+    let account = Account {
+        address: ANN.into(),
+        login: Login::Password {
+            username: ANN.into(),
+            imap: nowhere.clone(),
+            smtp: nowhere,
+        },
+        settings: Default::default(),
+    };
+    let online = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (port, up) = (server.port, online.clone());
+    engine.start_with(
+        account,
+        move || async move {
+            let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+            Imap::login(stream, ANN, &Secret::new("secret")).await
+        },
+        move || {
+            let up = up.load(std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if !up {
+                    return Err(Error::Disconnected);
+                }
+                Ok(Mailer::builder_dangerous("127.0.0.1").port(smtp).build())
+            }
+        },
+    );
+    let store = Store::open(&paths.database()).unwrap();
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}\n{}", server.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let send = |subject: &str| {
+        let draft = Draft {
+            from: "ann@example.com".into(),
+            to: "bob@example.com".into(),
+            bcc: "hidden@example.com".into(),
+            subject: subject.into(),
+            body: "Hello\n.\nA line with just a dot is fine".into(),
+            ..Draft::default()
+        };
+        let (id, _) = store.save_draft(None, ANN, &draft).unwrap();
+        let built = compose::build(&draft, "Ann", vec![], None).unwrap();
+        assert!(store.queue(id, &built).unwrap());
+        store.release().unwrap();
+        engine.refresh();
+        id
+    };
+    let state = |id| store.outgoing(id).unwrap().map(|o| o.state);
+
+    // Offline, it waits. Back online, it goes, and a copy lands in Sent, marked as read.
+    let id = send("One");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(state(id), Some(OutgoingState::Queued));
+    online.store(true, std::sync::atomic::Ordering::SeqCst);
+    engine.refresh();
+    until("sending", &mut || state(id).is_none());
+    {
+        let taken = taken.lock().unwrap();
+        assert_eq!(taken.len(), 1);
+        let (envelope, message) = taken[0].split_once('\n').unwrap();
+        assert!(envelope.contains("bob@example.com") && envelope.contains("hidden@example.com"));
+        assert!(!message.contains("hidden@example.com"));
+        assert!(message.contains("\n..\nA line"));
+    }
+    assert_eq!(runtime.block_on(on_server(&server, "Sent", "SEEN")), 1);
+    until("showing the copy", &mut || {
+        let sent = store.threads(View::All(Role::Sent)).unwrap();
+        sent.len() == 1 && sent[0].subject == "One"
+    });
+
+    // Refused: it says why, and doesn't try again by itself.
+    *mood.lock().unwrap() = Mood::Refuse;
+    let id = send("Two");
+    until("refusal", &mut || state(id) == Some(OutgoingState::Failed));
+    let why = store.outgoing(id).unwrap().unwrap().problem.unwrap();
+    assert!(why.contains("no such person"), "{why}");
+
+    // The connection dies at the worst moment: it may have gone, so it must not be repeated.
+    *mood.lock().unwrap() = Mood::Vanish;
+    let id = send("Three");
+    until("doubt", &mut || state(id) == Some(OutgoingState::Unsure));
+    *mood.lock().unwrap() = Mood::Accept;
+    for _ in 0..3 {
+        engine.refresh();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(state(id), Some(OutgoingState::Unsure));
+    assert_eq!(taken.lock().unwrap().len(), 2, "never sent again unasked");
+    assert_eq!(runtime.block_on(on_server(&server, "Sent", "ALL")), 1);
 }

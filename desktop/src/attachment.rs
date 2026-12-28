@@ -254,7 +254,7 @@ mod tests {
         };
         store.add("ann", folder, &new).unwrap();
         let thread = &store.threads(View::Folder(folder)).unwrap()[0].thread;
-        let id = store.thread("ann", thread, View::AllInboxes).unwrap()[0].id;
+        let id = store.thread("ann", thread, View::All(Role::Inbox)).unwrap()[0].id;
         let attachments = message::body(raw.as_bytes()).attachments;
         let button = button(&Rc::new(store), id, &attachments[0]);
         let window = gtk::Window::builder().child(&button).build();

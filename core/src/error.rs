@@ -29,6 +29,12 @@ pub enum Error {
     Tls(String),
     #[error("IMAP error: {0}")]
     Imap(#[from] async_imap::error::Error),
+    #[error("“{0}” isn't an email address")]
+    BadAddress(String),
+    #[error("add someone to send it to")]
+    NoRecipients,
+    #[error("the message couldn't be put together: {0}")]
+    Unsendable(String),
     /// The connection is fine, but the server won't do this.
     #[error("{0}")]
     Refused(String),

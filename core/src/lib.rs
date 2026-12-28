@@ -3,12 +3,14 @@
 pub mod accounts;
 pub mod actions;
 pub mod autoconfig;
+pub mod compose;
 pub mod engine;
 pub mod error;
 pub mod google;
 pub mod imap;
 pub mod keyring;
 pub mod message;
+mod outbox;
 pub mod secret;
 pub mod smtp;
 pub mod store;

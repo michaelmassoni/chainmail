@@ -32,6 +32,8 @@ pub struct Attachment {
     /// Pass to [`attachment`] to get the contents.
     pub index: usize,
     pub name: String,
+    /// Its type, such as `image/png`, as claimed by the sender.
+    pub kind: String,
     pub size: usize,
 }
 
@@ -66,7 +68,7 @@ pub fn meta(raw: &[u8]) -> Meta {
 }
 
 /// Broken senders write IDs like `<>` or `<@host>`. Threading on those would join strangers' mail.
-fn usable(id: &str) -> bool {
+pub(crate) fn usable(id: &str) -> bool {
     let id = id.trim();
     !id.is_empty() && !id.starts_with('@') && !id.ends_with('@')
 }
@@ -92,6 +94,10 @@ pub fn body(raw: &[u8]) -> Body {
             .map(|(index, part)| Attachment {
                 index,
                 name: file_name(part),
+                kind: part.content_type().map_or_else(
+                    || "application/octet-stream".into(),
+                    |c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream")),
+                ),
                 size: part.decoded_len(),
             })
             .collect(),
@@ -177,6 +183,40 @@ pub fn has_remote_images(html: &str) -> bool {
     after("src") || after("srcset") || after("url") || after("background")
 }
 
+/// The first header with this name, unfolded but otherwise as written.
+pub(crate) fn header(raw: &[u8], name: &str) -> Option<String> {
+    let mut value: Option<String> = None;
+    for line in raw.split(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = &mut value {
+            if !line.starts_with([' ', '\t']) {
+                break;
+            }
+            value.push_str(&line);
+        } else if let Some((key, rest)) = line.split_once(':')
+            && key.eq_ignore_ascii_case(name)
+        {
+            value = Some(rest.to_owned());
+        }
+    }
+    value
+}
+
+/// When the sender says it was written.
+pub fn date(raw: &[u8]) -> Option<i64> {
+    let message = MessageParser::default().parse(raw)?;
+    Some(message.date()?.to_timestamp())
+}
+
+/// Your mail server found that the sender's address is probably forged. The first result is the
+/// one it added; any others came with the message.
+pub fn looks_forged(raw: &[u8]) -> bool {
+    header(raw, "Authentication-Results").is_some_and(|r| r.to_lowercase().contains("dmarc=fail"))
+}
+
 fn names(list: AddressList<'_>) -> String {
     list.mailboxes()
         .filter_map(|a| a.name().filter(|n| !n.trim().is_empty()).or(a.address()))
@@ -205,7 +245,7 @@ fn unprintable(c: char) -> bool {
 }
 
 /// Collapses whitespace and invisible padding, and cuts to `limit` characters.
-fn one_line(text: &str, limit: usize) -> String {
+pub(crate) fn one_line(text: &str, limit: usize) -> String {
     let mut out = String::new();
     let mut count = 0;
     for word in text
@@ -283,6 +323,16 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             meta(b"Message-ID: <@x>\r\nIn-Reply-To: <>\r\nReferences: <@demo> <1@demo>\r\n\r\nx");
         assert_eq!(m.message_id, None);
         assert_eq!(m.references, ["1@demo"]);
+    }
+
+    #[test]
+    fn notices_forged_senders() {
+        let good = "Authentication-Results: mx;\r\n dkim=pass;\r\n\tdmarc=pass\r\n";
+        let bad = "Authentication-Results: mx;\r\n dkim=pass;\r\n\tdmarc=fail\r\n";
+        let mail = |a: &str, b: &str| format!("{a}{b}From: x@example.com\r\n\r\ndmarc=fail");
+        assert!(!looks_forged(mail(good, bad).as_bytes()));
+        assert!(looks_forged(mail(bad, good).as_bytes()));
+        assert!(!looks_forged(mail("", "").as_bytes()));
     }
 
     #[test]

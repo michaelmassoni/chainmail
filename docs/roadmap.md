@@ -1,18 +1,9 @@
 # Roadmap
 
 Done: sign-in, syncing, unified inbox, conversations, HTML mail, attachments, archive, delete, move,
-read marks, creating folders, instant new mail.
+read marks, folders, instant new mail, writing, replying, sending from any address on a custom domain.
 
-## Next: writing
-- Composer, replies, forwarding, signatures, drafts, outbox, contact suggestions, `mailto:` links
-- **Send from any address on a custom domain** (catch-all), without an account for each:
-  - Replies come from the address the message was sent to. Check `To` and `Cc` for the account's
-    domain, then `Delivered-To` and `X-Original-To`.
-  - New mail offers the main address, previously used ones, and typing any other.
-  - Only offer this for accounts where it's turned on. Gmail rewrites unknown senders.
-  - Check with a real test message that the provider accepts it.
-
-## Then: everyday use
+## Next: everyday use
 - Search, running in the background, notifications, start at login, keyboard shortcuts
 
 ## Later, if publishing

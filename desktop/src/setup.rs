@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use satchel_core::accounts::{Account, Login, Security, Server};
+use satchel_core::accounts::{Account, Login, Security, Server, Settings};
 use satchel_core::google::GoogleClient;
 use satchel_core::keyring::{self, Kind};
 use satchel_core::{Error, Secret, autoconfig, engine};
@@ -211,6 +211,7 @@ impl Setup {
                 Ok(Ok(address)) => this.finish(Account {
                     address,
                     login: Login::Google,
+                    settings: Settings::default(),
                 }),
                 Ok(Err(e)) => {
                     this.back();
@@ -271,6 +272,7 @@ impl Setup {
                             imap: f.imap,
                             smtp: f.smtp,
                         },
+                        settings: Settings::default(),
                     }),
                     None => this.not_found(address),
                 }
@@ -290,6 +292,7 @@ impl Setup {
                 imap: server(993),
                 smtp: server(465),
             },
+            settings: Settings::default(),
             address,
         });
         self.problem("Couldn't find your mail servers. Your provider's help pages list them.");
@@ -372,6 +375,7 @@ impl Setup {
                         },
                     },
                 },
+                settings: Settings::default(),
             };
             if host(&imap_host).is_empty() || host(&smtp_host).is_empty() {
                 return this.problem("Enter both servers");
@@ -408,40 +412,11 @@ impl Setup {
     }
 }
 
-/// Lists the accounts, each with a remove button.
-pub fn manage(app: &Rc<App>) {
-    let dialog = adw::PreferencesDialog::builder().title("Accounts").build();
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::new();
-    for account in app.accounts.borrow().iter() {
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&account.address))
-            .subtitle(match &account.login {
-                Login::Google => "Google".into(),
-                Login::Password { imap, .. } => glib::markup_escape_text(&imap.host),
-            })
-            .build();
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove…")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        row.add_suffix(&remove);
-        group.add(&row);
-        let (app, account, dialog) = (app.clone(), account.clone(), dialog.clone());
-        remove.connect_clicked(move |_| confirm_removal(&app, &account, &dialog));
-    }
-    page.add(&group);
-    dialog.add(&page);
-    dialog.present(Some(&app.window));
-}
-
-fn confirm_removal(app: &Rc<App>, account: &Account, parent: &adw::PreferencesDialog) {
+pub fn confirm_removal(app: &Rc<App>, account: &Account, parent: &adw::PreferencesDialog) {
     let alert = adw::AlertDialog::new(
         Some("Remove Account?"),
         Some(&format!(
-            "{} will be removed from this computer, along with its downloaded mail. \
+            "{} will be removed from this computer, along with its downloaded mail and unsent messages. \
              Nothing is deleted from the server.",
             account.address
         )),

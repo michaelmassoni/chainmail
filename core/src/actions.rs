@@ -63,6 +63,33 @@ async fn perform<S: Stream>(
     }
 }
 
+/// Puts copies of sent mail in Sent, for servers that don't do it themselves.
+pub async fn file_sent<S: Stream>(
+    imap: &mut Imap<S>,
+    store: &Mutex<Store>,
+    account: &str,
+    mut problem: impl FnMut(String),
+) -> Result<()> {
+    let waiting = lock(store).unfiled(account)?;
+    for sent in waiting {
+        let work = async {
+            let (_, folder) = find(imap, store, account, Target::Sent).await?;
+            imap.file(&folder, &sent.message_id, &sent.raw).await
+        };
+        match work.await {
+            Ok(()) => lock(store).filed(sent.id)?,
+            Err(e) if e.is_refusal() => {
+                // Kept, and tried again at each sync, but only mentioned once.
+                if lock(store).mention_unfiled(sent.id, &e.to_string())? {
+                    problem(format!("Sent, but not yet copied to Sent: {e}"));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The folder to move to, as `(id, server name)`.
 async fn find<S: Stream>(
     imap: &mut Imap<S>,
@@ -75,6 +102,7 @@ async fn find<S: Stream>(
         let found = folders.into_iter().find(|f| match target {
             Target::Archive => f.role == Role::Archive,
             Target::Trash => f.role == Role::Trash,
+            Target::Sent => f.role == Role::Sent,
             Target::Folder(id) => f.id == id,
         });
         Ok(found.map(|f| (f.id, f.name)))
@@ -90,6 +118,7 @@ async fn find<S: Stream>(
     let title = match target {
         Target::Archive => "Archive",
         Target::Trash => "Trash",
+        Target::Sent => "Sent",
         Target::Folder(_) => return Err(crate::Error::Refused("that folder is gone".into())),
     };
     imap.create(None, title).await?;

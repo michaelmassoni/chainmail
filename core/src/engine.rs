@@ -11,8 +11,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 use crate::accounts::{Account, Login, Paths};
-use crate::imap::{Imap, Stream};
+use crate::imap::{Imap, Place, Stream};
 use crate::keyring::{self, Kind};
+use crate::outbox::Outbox;
+use crate::smtp::{self, Mailer};
 use crate::store::{Role, Store};
 use crate::{Error, Result, Secret, actions, sync};
 
@@ -28,6 +30,10 @@ pub enum Event {
     Status(String, Status),
     /// The server refused something the user did, and it has been put back.
     Problem(String),
+    /// A message has gone, for this account.
+    Sent(String),
+    /// A message couldn't be sent, or might not have been. The store says which and why.
+    NotSent(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +55,17 @@ enum Command {
 struct Worker {
     commands: UnboundedSender<Command>,
     task: JoinHandle<()>,
+    send: UnboundedSender<()>,
+    outbox: JoinHandle<()>,
+}
+
+impl Worker {
+    async fn stop(self) {
+        for task in [self.task, self.outbox] {
+            task.abort();
+            let _ = task.await;
+        }
+    }
 }
 
 pub struct Engine {
@@ -63,8 +80,7 @@ impl Engine {
     pub fn new(paths: Paths) -> Result<(Self, UnboundedReceiver<Event>)> {
         let (events, receiver) = unbounded_channel();
         let store = Store::open(&paths.database())?;
-        // Nobody can press Undo on something from last time.
-        store.release()?;
+        store.recover()?;
         let engine = Self {
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -93,22 +109,31 @@ impl Engine {
     /// Starts syncing an account, replacing any worker it already has.
     pub fn start(&mut self, account: Account) {
         let paths = self.paths.clone();
-        let to = account.clone();
-        self.start_with(account, move || {
-            let (account, paths) = (to.clone(), paths.clone());
-            async move { connect(&account, &paths).await }
-        });
+        let (to, out) = (account.clone(), (account.clone(), paths.clone()));
+        self.start_with(
+            account,
+            move || {
+                let (account, paths) = (to.clone(), paths.clone());
+                async move { connect(&account, &paths).await }
+            },
+            move || {
+                let (account, paths) = out.clone();
+                async move { mailer(&account, &paths).await }
+            },
+        );
     }
 
     /// Like [`Engine::start`], with another way to connect. Tests use a server without TLS.
     #[doc(hidden)]
-    pub fn start_with<S, F>(
+    pub fn start_with<S, F, G>(
         &mut self,
         account: Account,
         connect: impl Fn() -> F + Send + Sync + 'static,
+        mailer: impl Fn() -> G + Send + Sync + 'static,
     ) where
         S: Stream + 'static,
         F: Future<Output = Result<Imap<S>>> + Send + 'static,
+        G: Future<Output = Result<Mailer>> + Send + 'static,
     {
         let id = account.id();
         self.stop(&id);
@@ -122,12 +147,34 @@ impl Engine {
             open: Vec::new(),
         };
         let task = self.runtime.spawn(worker.run(receiver));
-        self.workers.insert(id, Worker { commands, task });
+        let outbox = Outbox {
+            account: id.clone(),
+            files_itself: account.is_google(),
+            connect: mailer,
+            store: self.store.clone(),
+            events: self.events.clone(),
+        };
+        let (send, wake) = unbounded_channel();
+        let sync = commands.clone();
+        // Syncing files the copy in Sent, or picks up the one Gmail made.
+        let outbox = self.runtime.spawn(outbox.run(wake, move || {
+            let _ = sync.send(Command::Refresh);
+        }));
+        self.workers.insert(
+            id,
+            Worker {
+                commands,
+                task,
+                send,
+                outbox,
+            },
+        );
     }
 
     fn stop(&mut self, id: &str) {
         if let Some(worker) = self.workers.remove(id) {
             worker.task.abort();
+            worker.outbox.abort();
         }
     }
 
@@ -138,9 +185,8 @@ impl Engine {
         let stopped = self.workers.remove(&id);
         self.runtime.spawn(async move {
             if let Some(worker) = stopped {
-                worker.task.abort();
                 // Wait for it to finish, or it could write mail back after the deletion.
-                let _ = worker.task.await;
+                worker.stop().await;
             }
             sync::lock(&store).remove_account(&id)?;
             keyring::forget(&id, kind).await
@@ -168,10 +214,35 @@ impl Engine {
         })
     }
 
+    /// Renames a folder, or moves it somewhere else.
+    pub fn rename_folder(
+        &self,
+        account: &Account,
+        name: String,
+        place: Place,
+        title: String,
+    ) -> JoinHandle<Result<()>> {
+        let (account, paths) = (account.clone(), self.paths.clone());
+        let store = self.store.clone();
+        let worker = self.workers.get(&account.id()).map(|w| w.commands.clone());
+        self.runtime.spawn(async move {
+            let mut imap = connect(&account, &paths).await?;
+            let (new, separator) = imap.rename(&name, &place, &title).await?;
+            // So its mail doesn't have to be downloaded again.
+            sync::lock(&store).rename_folder(&account.id(), &name, &new, &separator)?;
+            if let Some(worker) = worker {
+                let _ = worker.send(Command::Refresh);
+            }
+            let _ = imap.logout().await;
+            Ok(())
+        })
+    }
+
     /// Checks for mail now, and sends any waiting changes.
     pub fn refresh(&self) {
         for worker in self.workers.values() {
             let _ = worker.commands.send(Command::Refresh);
+            let _ = worker.send.send(());
         }
     }
 
@@ -212,7 +283,7 @@ pub async fn check_password(account: &Account, password: &Secret) -> Result<()> 
         .await?
         .logout()
         .await?;
-    crate::smtp::check(&crate::smtp::password(smtp, username, password)?).await
+    smtp::check(&smtp::password(smtp, username, password)?).await
 }
 
 async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
@@ -226,6 +297,20 @@ async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
             Imap::gmail(&account.address, &access.token).await
         }
         Login::Password { username, imap, .. } => Imap::password(imap, username, &secret).await,
+    }
+}
+
+async fn mailer(account: &Account, paths: &Paths) -> Result<Mailer> {
+    let secret = keyring::load(&account.id(), secret_kind(account))
+        .await?
+        .ok_or(Error::SignInExpired)?;
+    match &account.login {
+        Login::Google => {
+            let client = paths.load_google_client()?.ok_or(Error::SignInExpired)?;
+            let access = client.refresh(&secret).await?;
+            smtp::gmail(&account.address, &access.token)
+        }
+        Login::Password { username, smtp, .. } => smtp::password(smtp, username, &secret),
     }
 }
 
@@ -399,10 +484,11 @@ where
     }
 
     async fn act(&self, imap: &mut Imap<S>) -> Result<()> {
-        actions::run(imap, &self.store, &self.id, |why| {
+        let problem = |why| {
             let _ = self.events.send(Event::Problem(why));
-        })
-        .await
+        };
+        actions::run(imap, &self.store, &self.id, problem).await?;
+        actions::file_sent(imap, &self.store, &self.id, problem).await
     }
 
     fn changed(&self) {

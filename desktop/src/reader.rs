@@ -4,12 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{glib, pango};
+use gtk::{gio, glib, pango};
+use satchel_core::accounts::is_public_domain;
 use satchel_core::message;
 use satchel_core::store::{Store, StoredMessage, View};
 
 use crate::attachment;
 use crate::list::subject;
+use crate::preferences::Shared;
 use crate::web::{Web, open_link};
 
 pub struct Reader {
@@ -19,22 +21,25 @@ pub struct Reader {
     title: gtk::Label,
     messages: gtk::ListBox,
     messages_scroll: gtk::ScrolledWindow,
-    from: gtk::Label,
+    from: gtk::MenuButton,
+    from_label: gtk::Label,
     details: gtk::Label,
     attachments: adw::WrapBox,
     buttons: gtk::Box,
     pub move_to: gtk::MenuButton,
     images: gtk::Box,
+    load: adw::SplitButton,
+    preferences: Shared,
     body: gtk::Stack,
     text: gtk::TextView,
     web: Web,
     shown: RefCell<Vec<StoredMessage>>,
-    current: Cell<Option<i64>>,
+    pub current: Cell<Option<i64>>,
     html: RefCell<Option<String>>,
 }
 
 impl Reader {
-    pub fn new(store: Rc<Store>) -> Rc<Self> {
+    pub fn new(store: Rc<Store>, preferences: Shared) -> Rc<Self> {
         let label = |classes: &[&str]| {
             gtk::Label::builder()
                 .xalign(0.0)
@@ -44,11 +49,17 @@ impl Reader {
                 .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
                 .build()
         };
-        let (title, from, details) = (
-            label(&["title-3"]),
-            label(&["heading"]),
-            label(&["caption", "dim-label"]),
-        );
+        let (title, details) = (label(&["title-3"]), label(&["caption", "dim-label"]));
+        let from_label = gtk::Label::builder()
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["heading"])
+            .build();
+        let from = gtk::MenuButton::builder()
+            .child(&from_label)
+            .always_show_arrow(true)
+            .halign(gtk::Align::Start)
+            .css_classes(["flat", "sender-menu"])
+            .build();
 
         let messages = gtk::ListBox::builder()
             .css_classes(["boxed-list"])
@@ -72,7 +83,7 @@ impl Reader {
             .xalign(0.0)
             .css_classes(["caption", "dim-label"])
             .build();
-        let load = gtk::Button::builder()
+        let load = adw::SplitButton::builder()
             .label("Load Images")
             .tooltip_text("The sender may be able to tell that you opened this")
             .build();
@@ -126,6 +137,18 @@ impl Reader {
         let view = adw::ToolbarView::new();
         let header = adw::HeaderBar::builder().show_title(false).build();
         let buttons = gtk::Box::builder().spacing(6).visible(false).build();
+        let answers = gio::Menu::new();
+        answers.append(Some("Reply All"), Some("win.reply-all"));
+        answers.append(Some("Forward"), Some("win.forward"));
+        buttons.append(
+            &adw::SplitButton::builder()
+                .icon_name("satchel-reply-symbolic")
+                .tooltip_text("Reply")
+                .dropdown_tooltip("Reply All or Forward")
+                .action_name("win.reply")
+                .menu_model(&answers)
+                .build(),
+        );
         for (icon, text, action) in [
             ("satchel-archive-symbolic", "Archive", "win.archive"),
             ("satchel-trash-symbolic", "Delete", "win.delete"),
@@ -148,6 +171,15 @@ impl Reader {
             .tooltip_text("Move to Folder")
             .build();
         buttons.append(&move_to);
+        let more = gio::Menu::new();
+        more.append(Some("Save as File…"), Some("win.save-message"));
+        buttons.append(
+            &gtk::MenuButton::builder()
+                .icon_name("view-more-symbolic")
+                .tooltip_text("More")
+                .menu_model(&more)
+                .build(),
+        );
         header.pack_start(&buttons);
         view.add_top_bar(&header);
         view.set_content(Some(&stack));
@@ -160,11 +192,14 @@ impl Reader {
             messages,
             messages_scroll,
             from,
+            from_label,
             details,
             attachments,
             buttons,
             move_to,
             images,
+            load,
+            preferences,
             body,
             text,
             web,
@@ -174,12 +209,9 @@ impl Reader {
         });
         make_links_clickable(&reader.text);
         let weak = Rc::downgrade(&reader);
-        load.connect_clicked(move |_| {
+        reader.load.connect_clicked(move |_| {
             if let Some(reader) = weak.upgrade() {
-                reader.images.set_visible(false);
-                if let Some(html) = &*reader.html.borrow() {
-                    reader.web.show(html, true);
-                }
+                reader.load_images();
             }
         });
         let weak = Rc::downgrade(&reader);
@@ -192,6 +224,38 @@ impl Reader {
             }
         });
         reader
+    }
+
+    pub fn load_images(&self) {
+        self.images.set_visible(false);
+        if let Some(html) = &*self.html.borrow() {
+            self.web.show(html, true);
+        }
+    }
+
+    /// When the chosen message arrived.
+    pub fn date(&self) -> Option<i64> {
+        let shown = self.shown.borrow();
+        let message = shown.iter().find(|m| Some(m.id) == self.current.get())?;
+        Some(message.date)
+    }
+
+    /// Opens a menu by name, for screenshots.
+    pub fn open_menu(&self, name: &str) {
+        match name {
+            "sender" => self.from.popup(),
+            "trust" => self.load.popup(),
+            _ => self.move_to.popup(),
+        }
+    }
+
+    pub fn open_popover(&self) -> Option<gtk::Popover> {
+        let menus = [
+            self.from.popover(),
+            self.load.popover(),
+            self.move_to.popover(),
+        ];
+        menus.into_iter().flatten().find(|p| p.is_visible())
     }
 
     pub fn clear(&self) {
@@ -266,7 +330,9 @@ impl Reader {
         } else {
             format!("{} <{}>", m.from_name, m.from_address)
         };
-        self.from.set_text(&from);
+        self.from_label.set_text(&from);
+        self.from
+            .set_menu_model(Some(&sender_menu(&m.from_address)));
         let date = glib::DateTime::from_unix_local(m.date)
             .and_then(|d| d.format("%A %-d %B %Y, %H:%M"))
             .unwrap_or_default();
@@ -285,10 +351,15 @@ impl Reader {
                 .append(&attachment::button(&self.store, m.id, a));
         }
         let remote = body.html.as_deref().is_some_and(message::has_remote_images);
-        self.images.set_visible(remote);
+        // Trust in a sender means nothing if this isn't really from them.
+        let trusted = self.preferences.borrow().loads_images(&m.from_address)
+            && !message::looks_forged(&raw)
+            && !self.store.is_spam(m.id).unwrap_or(true);
+        self.images.set_visible(remote && !trusted);
+        self.load.set_menu_model(Some(&trust_menu(&m.from_address)));
         match &body.html {
             Some(html) => {
-                self.web.show(html, false);
+                self.web.show(html, remote && trusted);
                 self.body.set_visible_child_name("web");
             }
             None => {
@@ -299,6 +370,37 @@ impl Reader {
         }
         self.html.replace(body.html);
     }
+}
+
+/// A menu item that runs a window action on some text.
+fn item(label: &str, action: &str, text: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(label), None);
+    item.set_action_and_target_value(Some(action), Some(&text.to_variant()));
+    item
+}
+
+fn sender_menu(address: &str) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let link = format!(
+        "mailto:{}",
+        glib::Uri::escape_string(address, Some("@"), false)
+    );
+    menu.append_item(&item("New Message", "win.compose", &link));
+    menu.append_item(&item("Copy Address", "win.copy", address));
+    menu
+}
+
+fn trust_menu(address: &str) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let always = |who: &str| format!("Always Load From {who}");
+    menu.append_item(&item(&always(address), "win.trust-images", address));
+    if let Some((_, domain)) = address.rsplit_once('@')
+        && !is_public_domain(domain)
+    {
+        let everyone = always(&format!("Everyone at {domain}"));
+        menu.append_item(&item(&everyone, "win.trust-images", &format!("@{domain}")));
+    }
+    menu
 }
 
 fn message_row(m: &StoredMessage) -> gtk::ListBoxRow {

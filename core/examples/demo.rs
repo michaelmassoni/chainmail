@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use satchel_core::accounts::{Account, Login, Paths, Security, Server};
+use satchel_core::accounts::{Account, Login, Paths, Security, Server, Settings};
 use satchel_core::message;
 use satchel_core::store::{Incoming, LEVEL, Role, Store};
 
@@ -17,11 +17,17 @@ fn main() -> satchel_core::Result<()> {
         port,
         security: Security::Tls,
     };
+    let settings = Settings {
+        name: "Ann Example".into(),
+        signature: "Ann Example".into(),
+        any_address: false,
+    };
     let (home, work) = ("ann.example@gmail.com", "ann@example.org");
     paths.save_accounts(&[
         Account {
             address: home.into(),
             login: Login::Google,
+            settings: settings.clone(),
         },
         Account {
             address: work.into(),
@@ -29,6 +35,10 @@ fn main() -> satchel_core::Result<()> {
                 username: work.into(),
                 imap: server("imap.example.org", 993),
                 smtp: server("smtp.example.org", 465),
+            },
+            settings: Settings {
+                any_address: true,
+                ..settings
             },
         },
     ])?;

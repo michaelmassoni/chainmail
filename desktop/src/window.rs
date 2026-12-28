@@ -11,17 +11,23 @@ use gtk::{gio, glib, gsk};
 use satchel_core::Result;
 use satchel_core::accounts::{Account, Paths};
 use satchel_core::engine::{Engine, Event, Status};
-use satchel_core::store::{Folder, Role, Store, Target, View};
+use satchel_core::store::{Folder, Outgoing, OutgoingState, Role, Store, Target, Thread, View};
 
+use crate::actions::Answer;
+use crate::compose::Composer;
 use crate::list::{Item, List};
+use crate::preferences::{self, Shared};
 use crate::reader::Reader;
 use crate::setup;
-use crate::sidebar::{Choice, Sidebar};
+use crate::sidebar::{self, Choice, Sidebar};
 
 pub struct App {
     pub window: adw::ApplicationWindow,
     pub engine: RefCell<Engine>,
     pub accounts: RefCell<Vec<Account>>,
+    pub preferences: Shared,
+    /// Windows for writing that are open.
+    pub composers: RefCell<Vec<Rc<Composer>>>,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
     pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
@@ -58,6 +64,7 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
         )?,
     };
     let accounts = paths.load_accounts()?;
+    let preferences: Shared = Rc::new(RefCell::new(paths.load_preferences()));
     let (engine, mut events) = Engine::new(paths.clone())?;
     let store = Rc::new(Store::open(&paths.database())?);
 
@@ -72,12 +79,27 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
                     Choice::NewFolder { account, inside } => {
                         this.new_folder(Some(account), inside);
                     }
+                    Choice::Rename(id) => this.rename_folder(id),
+                    Choice::MoveFolder(id) => this.move_folder(id),
+                    Choice::Drop(dragged, id) => {
+                        // Dropped on the folder it's already in: nothing to do.
+                        if this.view.get() != View::Folder(id) {
+                            this.move_thread(&dragged.account, &dragged.thread, Target::Folder(id));
+                        }
+                    }
                 }
             },
             // If this can't be saved, the account is simply shown again next time.
             move |collapsed| drop(paths.save_collapsed(collapsed)),
         );
-        build(app, engine, accounts, store, sidebar, demo.is_some())
+        build(
+            app,
+            engine,
+            (accounts, preferences),
+            store,
+            sidebar,
+            demo.is_some(),
+        )
     });
     this.connect();
     this.refresh();
@@ -93,9 +115,16 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
             match event {
                 Event::Changed(_) => this.refresh_soon(),
                 Event::Problem(why) => {
-                    this.toasts
-                        .add_toast(adw::Toast::builder().title(&why).build());
+                    this.say(&why);
                     this.refresh_soon();
+                }
+                Event::Sent(_) => {
+                    this.say("Message sent");
+                    this.refresh_soon();
+                }
+                Event::NotSent(_) => {
+                    this.refresh_soon();
+                    this.not_sent();
                 }
                 Event::Status(account, status) => {
                     this.status.borrow_mut().insert(account, status);
@@ -119,7 +148,7 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
 fn build(
     app: &adw::Application,
     engine: Engine,
-    accounts: Vec<Account>,
+    (accounts, preferences): (Vec<Account>, Shared),
     store: Rc<Store>,
     sidebar: Sidebar,
     demo: bool,
@@ -129,7 +158,7 @@ fn build(
     let section = gio::Menu::new();
     menu.append(Some("New Folder…"), Some("win.new-folder"));
     section.append(Some("Add Account…"), Some("win.add-account"));
-    section.append(Some("Accounts…"), Some("win.accounts"));
+    section.append(Some("Preferences"), Some("win.preferences"));
     menu.append_section(None, &section);
     let side_header = adw::HeaderBar::builder()
         .title_widget(&adw::WindowTitle::new("Satchel", ""))
@@ -164,13 +193,21 @@ fn build(
             .action_name("win.toggle-sidebar")
             .build(),
     );
+    header.pack_end(
+        &gtk::Button::builder()
+            .icon_name("satchel-compose-symbolic")
+            .tooltip_text("New Message (Ctrl+N)")
+            .action_name("win.compose")
+            .action_target(&"".to_variant())
+            .build(),
+    );
     header.pack_end(&spinner);
     let banner = adw::Banner::new("");
     let list_view = page(&header, &list_stack);
     list_view.add_top_bar(&banner);
     let list_page = adw::NavigationPage::new(&list_view, "All Inboxes");
 
-    let reader = Reader::new(store.clone());
+    let reader = Reader::new(store.clone(), preferences.clone());
     let panes = adw::NavigationSplitView::builder()
         .min_sidebar_width(260.0)
         .max_sidebar_width(420.0)
@@ -215,9 +252,11 @@ fn build(
         window,
         engine: RefCell::new(engine),
         accounts: RefCell::new(accounts),
+        preferences,
+        composers: RefCell::default(),
         demo,
         store,
-        view: Cell::new(View::AllInboxes),
+        view: Cell::new(View::All(Role::Inbox)),
         status: RefCell::default(),
         refresh_due: Cell::default(),
         updating: Cell::default(),
@@ -263,7 +302,30 @@ impl App {
         };
         action("refresh", |this| this.engine.borrow().refresh());
         action("add-account", |this| setup::open(this, None));
-        action("accounts", setup::manage);
+        action("preferences", |this| preferences::open(this, false));
+        action("reply", |this| this.answer(Answer::Reply));
+        action("reply-all", |this| this.answer(Answer::ReplyAll));
+        action("forward", |this| this.answer(Answer::Forward));
+        action("save-message", App::save_message);
+        let text_action = |name: &str, run: fn(&Rc<Self>, &str)| {
+            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, text| {
+                if let (Some(this), Some(text)) = (weak.upgrade(), text.and_then(|t| t.str())) {
+                    run(&this, text);
+                }
+            });
+            self.window.add_action(&action);
+        };
+        text_action("compose", App::compose_link);
+        text_action("copy", |this, text| {
+            this.window.clipboard().set_text(text);
+            this.say("Address copied");
+        });
+        text_action("trust-images", |this, sender| {
+            this.change_preferences(|p| p.trust(sender));
+            this.reader.load_images();
+        });
         action("archive", |this| this.move_open(Target::Archive));
         action("delete", |this| this.move_open(Target::Trash));
         action("mark-unread", App::mark_unread);
@@ -325,7 +387,7 @@ impl App {
             .collect()
     }
 
-    fn show_view(self: &Rc<Self>, view: View) {
+    pub fn show_view(self: &Rc<Self>, view: View) {
         self.view.set(view);
         if self.outer.is_collapsed() {
             self.outer.set_show_sidebar(false);
@@ -364,28 +426,44 @@ impl App {
     pub fn refresh(&self) {
         let folders = self.folders();
         let all: Vec<&Folder> = folders.iter().flat_map(|(_, f)| f).collect();
+        let unsent = self.store.unsent().unwrap_or_default();
+        let combined = self.preferences.borrow().combined;
         let current = match self.view.get() {
-            View::AllInboxes => None,
             View::Folder(id) => all.iter().find(|f| f.id == id).copied(),
+            _ => None,
         };
-        if current.is_none() {
-            self.view.set(View::AllInboxes); // the folder may have been deleted elsewhere
+        // What was shown may be gone: a folder deleted elsewhere, or the last draft sent.
+        let gone = match self.view.get() {
+            View::Folder(_) => current.is_none(),
+            View::Unsent => unsent.is_empty(),
+            View::All(role) => role != Role::Inbox && !combined,
+        };
+        if gone {
+            self.view.set(View::All(Role::Inbox));
         }
+        let view = self.view.get();
         self.allow_actions(current);
         self.list_page
-            .set_title(current.map_or("All Inboxes", |f| &f.title));
-        let outgoing = current.is_some_and(|f| matches!(f.role, Role::Sent | Role::Drafts));
+            .set_title(current.map_or(sidebar::title(view), |f| &f.title));
+        let role = match view {
+            View::All(role) => Some(role),
+            _ => current.map(|f| f.role),
+        };
+        let outgoing = matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent;
         let accounts: Vec<String> = self.accounts.borrow().iter().map(Account::id).collect();
         let mark = current.is_none() && accounts.len() > 1;
-        let items: Vec<Item> = self
-            .store
-            .threads(self.view.get())
-            .unwrap_or_default()
+        let threads = if view == View::Unsent {
+            unsent.iter().map(unsent_row).collect()
+        } else {
+            self.store.threads(view).unwrap_or_default()
+        };
+        let items: Vec<Item> = threads
             .into_iter()
             .map(|thread| Item {
                 marker: accounts.iter().position(|a| mark && *a == thread.account),
                 thread,
                 outgoing,
+                movable: view != View::Unsent,
             })
             .collect();
 
@@ -411,7 +489,8 @@ impl App {
                 self.panes.set_show_content(false);
             }
         }
-        self.sidebar.set(folders, self.view.get());
+        let shown = (folders, unsent.len() as u32, combined);
+        self.sidebar.set(shown, view);
     }
 
     fn show_empty(&self, no_accounts: bool) {
@@ -441,6 +520,19 @@ impl App {
             }
             return;
         };
+        if self.view.get() == View::Unsent {
+            // These open in a window of their own.
+            if let Ok(id) = thread.thread.parse() {
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.list.selection.set_selected(gtk::INVALID_LIST_POSITION);
+                        this.edit(id);
+                    }
+                });
+            }
+            return;
+        }
         self.open
             .replace(Some((thread.account.clone(), thread.thread.clone())));
         self.reader
@@ -452,11 +544,7 @@ impl App {
     fn load_older(&self) {
         for (_, folders) in self.folders() {
             for f in folders.iter().filter(|f| f.more) {
-                let showing = match self.view.get() {
-                    View::AllInboxes => f.role == Role::Inbox,
-                    View::Folder(id) => f.id == id,
-                };
-                if showing {
+                if self.view.get().includes(f) {
                     self.engine.borrow().load_older(&f.account, f.id);
                 }
             }
@@ -497,11 +585,21 @@ impl App {
         }
     }
 
-    pub fn save_account(&self, account: Account) -> Result<()> {
+    pub fn save_account(&self, mut account: Account) -> Result<()> {
         let mut accounts = self.accounts.borrow().clone();
         match accounts.iter_mut().find(|a| a.id() == account.id()) {
-            Some(existing) => *existing = account.clone(),
-            None => accounts.push(account.clone()),
+            Some(existing) => {
+                // Signing in again changes nothing else.
+                account.settings = existing.settings.clone();
+                *existing = account.clone();
+            }
+            None => {
+                let name = glib::real_name().to_string_lossy().into_owned();
+                if name != "Unknown" {
+                    account.settings.name = name;
+                }
+                accounts.push(account.clone());
+            }
         }
         self.engine.borrow().paths().save_accounts(&accounts)?;
         self.accounts.replace(accounts);
@@ -518,7 +616,7 @@ impl App {
         }
         self.accounts.replace(accounts);
         self.status.borrow_mut().remove(&account.id());
-        self.show_view(View::AllInboxes);
+        self.show_view(View::All(Role::Inbox));
         self.show_status();
         let task = self.engine.borrow_mut().remove(account);
         let this = self.clone();
@@ -530,6 +628,22 @@ impl App {
         });
     }
 
+    /// Says that a message didn't go, until it's dealt with.
+    fn not_sent(self: &Rc<Self>) {
+        let toast = adw::Toast::builder()
+            .title("A message may not have been sent")
+            .button_label("Show")
+            .timeout(0)
+            .build();
+        let weak = Rc::downgrade(self);
+        toast.connect_button_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.show_view(View::Unsent);
+            }
+        });
+        self.toasts.add_toast(toast);
+    }
+
     pub fn alert(&self, title: &str, text: &str) {
         let dialog = adw::AlertDialog::new(Some(title), Some(text));
         dialog.add_response("close", "Close");
@@ -537,10 +651,34 @@ impl App {
     }
 }
 
+/// A draft or unsent message, as a line in the list.
+fn unsent_row(message: &Outgoing) -> Thread {
+    let state = match message.state {
+        OutgoingState::Draft => "Draft",
+        OutgoingState::Queued => "Waiting to send",
+        OutgoingState::Sending | OutgoingState::Sent => "Sending…",
+        OutgoingState::Failed | OutgoingState::Unsure => "Needs your attention",
+    };
+    Thread {
+        account: message.account.clone(),
+        thread: message.id.to_string(),
+        date: message.updated,
+        subject: message.draft.subject.clone(),
+        from_name: "No recipients yet".into(),
+        recipients: message.draft.to.trim_end_matches([',', ' ']).into(),
+        preview: match &message.problem {
+            Some(problem) => problem.clone(),
+            None => state.into(),
+        },
+        unread: matches!(message.state, OutgoingState::Failed | OutgoingState::Unsure),
+        has_attachments: message.has_files,
+        count: 1,
+    }
+}
+
 /// `SATCHEL_EXIT_ON_READY=1` prints the time to the first frame and quits.
 /// `SATCHEL_SCREENSHOT=file.png` saves the window and quits. `SATCHEL_OPEN=2` first opens the
-/// third conversation, and `SATCHEL_SHOW` opens `not-found`, `new-folder` or
-/// `move`.
+/// third conversation, and `SATCHEL_SHOW` opens a dialog, menu or window: see below.
 fn debug_run(app: &Rc<App>, started: Instant) {
     let shot = std::env::var_os("SATCHEL_SCREENSHOT");
     if shot.is_none() && std::env::var_os("SATCHEL_EXIT_ON_READY").is_none() {
@@ -555,41 +693,101 @@ fn debug_run(app: &Rc<App>, started: Instant) {
     match std::env::var("SATCHEL_SHOW").as_deref() {
         Ok("not-found") => setup::preview_not_found(app),
         Ok("new-folder") => app.new_folder(None, None),
-        Ok("move") => {
-            let weak = Rc::downgrade(app);
+        Ok("preferences") => preferences::open(app, false),
+        Ok("accounts") => preferences::open(app, true),
+        Ok("combined") => app.change_preferences(|p| p.combined = true),
+        Ok("rename") | Ok("move-folder") => {
+            let folders = app.folders();
+            let own = folders.iter().flat_map(|(_, f)| f);
+            if let Some(f) = own.rev().find(|f| f.role == Role::Other) {
+                match std::env::var("SATCHEL_SHOW").as_deref() {
+                    Ok("rename") => app.rename_folder(f.id),
+                    _ => app.move_folder(f.id),
+                }
+            }
+        }
+        Ok("reply") => app.answer(Answer::ReplyAll),
+        Ok("forward") => app.answer(Answer::Forward),
+        Ok("suggest") => app.compose_link(""),
+        Ok(menu @ ("move" | "sender" | "trust")) => {
+            let (weak, menu) = (Rc::downgrade(app), menu.to_owned());
             glib::timeout_add_local_once(Duration::from_millis(1000), move || {
                 if let Some(app) = weak.upgrade() {
-                    app.reader.move_to.popup();
+                    app.reader.open_menu(&menu);
                 }
             });
         }
         _ => {}
     }
-    let move_to = app.reader.move_to.clone();
+    let weak = Rc::downgrade(app);
+    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+        let composer = weak
+            .upgrade()
+            .and_then(|a| a.composers.borrow().last().cloned());
+        if let Some(composer) = composer
+            && std::env::var("SATCHEL_SHOW").as_deref() == Ok("suggest")
+        {
+            composer.to.grab_focus();
+            composer.to.set_text("e");
+            composer.to.set_position(-1);
+        }
+    });
+    let weak = Rc::downgrade(app);
     app.window.connect_map(move |window| {
         let clock = window.frame_clock().expect("mapped window");
-        let (window, shot, move_to) = (window.clone(), shot.clone(), move_to.clone());
+        let (window, shot, weak) = (window.clone(), shot.clone(), weak.clone());
         let done = Cell::new(false);
         clock.connect_after_paint(move |_| {
             if done.replace(true) {
                 return;
             }
             println!("first frame: {} ms", started.elapsed().as_millis());
-            let (window, shot, move_to) = (window.clone(), shot.clone(), move_to.clone());
+            let (window, shot, weak) = (window.clone(), shot.clone(), weak.clone());
             // Let icons, animations and HTML settle before a screenshot.
             let wait = Duration::from_millis(if shot.is_some() { 2500 } else { 0 });
             glib::timeout_add_local_once(wait, move || {
                 if let Some(path) = shot {
-                    // A popover is a surface of its own, so the window's picture lacks it.
-                    match move_to.popover().filter(|p| p.is_visible()) {
-                        Some(popover) => save(&popover, Path::new(&path)),
-                        None => save(&window, Path::new(&path)),
+                    // Popovers and other windows are surfaces of their own, so the main
+                    // window's picture lacks them.
+                    let app = weak.upgrade();
+                    let menu = app.as_ref().and_then(|a| a.reader.open_popover());
+                    let composer = app.and_then(|a| a.composers.borrow().last().cloned());
+                    match (menu, composer) {
+                        (Some(menu), _) => save(&menu, Path::new(&path)),
+                        (_, Some(composer)) => {
+                            save(&composer.window, Path::new(&path));
+                            if let Some(list) = popover_in(composer.to.upcast_ref()) {
+                                save(&list, &Path::new(&path).with_extension("popover.png"));
+                            }
+                        }
+                        _ => save(&window, Path::new(&path)),
                     }
                 }
-                window.destroy(); // closing would only dismiss an open dialog
+                // Closing would only dismiss an open dialog.
+                for window in window
+                    .application()
+                    .map(|a| a.windows())
+                    .unwrap_or_default()
+                {
+                    window.destroy();
+                }
             });
         });
     });
+}
+
+/// A widget's own popover, if it's showing.
+pub fn popover_in(widget: &gtk::Widget) -> Option<gtk::Popover> {
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(popover) = c.downcast_ref::<gtk::Popover>()
+            && popover.is_visible()
+        {
+            return Some(popover.clone());
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 fn save(window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>), path: &Path) {

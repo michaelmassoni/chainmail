@@ -25,6 +25,15 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// A message only arrives once it's complete, and a large attachment can take a while.
 const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Where a renamed folder goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Same,
+    Top,
+    /// Inside the folder with this server name.
+    Inside(String),
+}
+
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Debug + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Debug + Send> Stream for T {}
 
@@ -230,12 +239,22 @@ impl<S: Stream> Imap<S> {
         .await
     }
 
+    /// Adds a message you sent to a folder, unless it's already there.
+    pub async fn file(&mut self, folder: &str, message_id: &str, raw: &[u8]) -> Result<()> {
+        self.open(folder).await?;
+        let query = format!("HEADER Message-ID {}", quote(message_id)?);
+        if self.uid_search(&query).await?.is_empty() {
+            let add = self.session.append(folder, Some("(\\Seen)"), None, raw);
+            within(BODY_TIMEOUT, add).await?;
+        }
+        Ok(())
+    }
+
     /// Adds a message to a folder.
     pub async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
         within(BODY_TIMEOUT, self.session.append(folder, None, None, raw)).await
     }
 
-    /// Runs a command that has no interesting reply.
     /// Opens a folder to change what's in it.
     pub async fn select(&mut self, folder: &str) -> Result<FolderState> {
         let mailbox = timed(self.session.select(folder)).await?;
@@ -291,6 +310,17 @@ impl<S: Stream> Imap<S> {
 
     /// Creates a folder, inside `parent` (a server name) if given, and returns its server name.
     pub async fn create(&mut self, parent: Option<&str>, title: &str) -> Result<String> {
+        let (name, _) = self.place(parent, title).await?;
+        self.command(&format!("CREATE {}", quote(&name)?)).await?;
+        // So other mail apps show it too. Not every server has the idea.
+        match self.command(&format!("SUBSCRIBE {}", quote(&name)?)).await {
+            Err(e) if !e.is_refusal() => Err(e),
+            _ => Ok(name),
+        }
+    }
+
+    /// The server's name for a folder called `title` inside `parent`, and the separator.
+    async fn place(&mut self, parent: Option<&str>, title: &str) -> Result<(String, String)> {
         let title = title.trim();
         if title.is_empty() {
             return Err(Error::BadFolderName("the folder needs a name"));
@@ -312,6 +342,7 @@ impl<S: Stream> Imap<S> {
                 "folder names can't contain that character",
             ));
         }
+        let separator = delimiter.clone().unwrap_or_default();
         let name = match (parent, delimiter) {
             (Some(parent), Some(d)) => format!("{parent}{d}{}", encode_name(title)),
             (Some(_), None) => {
@@ -334,12 +365,60 @@ impl<S: Stream> Imap<S> {
             }
             (None, None) => encode_name(title),
         };
-        self.command(&format!("CREATE {}", quote(&name)?)).await?;
-        // So other mail apps show it too. Not every server has the idea.
-        match self.command(&format!("SUBSCRIBE {}", quote(&name)?)).await {
-            Err(e) if !e.is_refusal() => Err(e),
-            _ => Ok(name),
+        Ok((name, separator))
+    }
+
+    /// Renames a folder or moves it inside another, along with the folders inside it. Returns
+    /// its new server name and the separator between levels.
+    pub async fn rename(
+        &mut self,
+        name: &str,
+        place: &Place,
+        title: &str,
+    ) -> Result<(String, String)> {
+        let (new, delimiter) = match place {
+            Place::Top => self.place(None, title).await?,
+            Place::Inside(parent) => self.place(Some(parent), title).await?,
+            Place::Same => {
+                let (new, d) = self.place(None, title).await?;
+                match name.rsplit_once(&d).filter(|_| !d.is_empty()) {
+                    Some((parent, _)) => (format!("{parent}{d}{}", encode_name(title.trim())), d),
+                    None => (new, d),
+                }
+            }
+        };
+        let inside = format!("{name}{delimiter}");
+        if new == name {
+            return Ok((new, delimiter));
         }
+        if !delimiter.is_empty() && new.starts_with(&inside) {
+            return Err(Error::BadFolderName("a folder can't go inside itself"));
+        }
+        self.command(&format!("RENAME {} {}", quote(name)?, quote(&new)?))
+            .await?;
+        // Servers should bring the folders inside along. Finish the job for any that don't.
+        let mut renamed = vec![(name.to_owned(), new.clone())];
+        for (old, _, _) in self.folders().await? {
+            if let Some(rest) = old.strip_prefix(&inside).filter(|_| !delimiter.is_empty()) {
+                let to = format!("{new}{delimiter}{rest}");
+                self.command(&format!("RENAME {} {}", quote(&old)?, quote(&to)?))
+                    .await?;
+                renamed.push((old.clone(), to));
+            }
+        }
+        for (old, new) in renamed {
+            // Which folders other mail apps show. Not every server has the idea.
+            for command in [
+                format!("SUBSCRIBE {}", quote(&new)?),
+                format!("UNSUBSCRIBE {}", quote(&old)?),
+            ] {
+                match self.command(&command).await {
+                    Err(e) if !e.is_refusal() => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        Ok((new, delimiter))
     }
 
     /// Waits until something happens in a folder, `limit` passes, or `stop` finishes. Returns

@@ -2,7 +2,7 @@
 
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 use satchel_core::store::Thread;
 
 /// What a row shows, beyond the conversation itself.
@@ -13,6 +13,15 @@ pub struct Item {
     pub marker: Option<usize>,
     /// In Sent and Drafts, who it's to matters more than who it's from.
     pub outgoing: bool,
+    /// Whether it can be dragged to a folder.
+    pub movable: bool,
+}
+
+/// A conversation being dragged to a folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dragged {
+    pub account: String,
+    pub thread: String,
 }
 
 mod imp {
@@ -28,6 +37,7 @@ mod imp {
         pub subject: gtk::Label,
         pub preview: gtk::Label,
         pub account: gtk::Box,
+        pub dragged: std::cell::RefCell<Option<Dragged>>,
     }
 
     #[glib::object_subclass]
@@ -76,6 +86,7 @@ mod imp {
             row.append(&top);
             row.append(&self.subject);
             row.append(&bottom);
+            row.add_controller(drag_source(&row));
         }
     }
     impl WidgetImpl for Row {}
@@ -88,9 +99,41 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
 }
 
+/// Lets a row be dragged to a folder, with its subject under the pointer.
+fn drag_source(row: &Row) -> gtk::DragSource {
+    let source = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .build();
+    let weak = row.downgrade();
+    source.connect_prepare(move |_, _, _| {
+        let dragged = weak.upgrade()?.imp().dragged.borrow().clone()?;
+        let value = glib::BoxedAnyObject::new(dragged).to_value();
+        Some(gdk::ContentProvider::for_value(&value))
+    });
+    let weak = row.downgrade();
+    source.connect_drag_begin(move |_, drag| {
+        let Some(row) = weak.upgrade() else { return };
+        let label = gtk::Label::builder()
+            .label(row.imp().subject.text())
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(36)
+            .css_classes(["card", "dragged"])
+            .build();
+        if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+            icon.set_child(Some(&label));
+        }
+        drag.set_hotspot(-12, -12);
+    });
+    source
+}
+
 impl Row {
     fn show(&self, item: &Item) {
         let (w, t) = (self.imp(), &item.thread);
+        w.dragged.replace(item.movable.then(|| Dragged {
+            account: t.account.clone(),
+            thread: t.thread.clone(),
+        }));
         let who = if item.outgoing && !t.recipients.is_empty() {
             format!("To: {}", t.recipients)
         } else {

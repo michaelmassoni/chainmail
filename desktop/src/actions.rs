@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use satchel_core::accounts::Account;
+use satchel_core::compose;
+use satchel_core::imap::Place;
 use satchel_core::store::{Folder, Role, Target, View};
 
 use crate::window::App;
@@ -42,9 +45,13 @@ impl App {
         });
     }
 
-    /// Turns off what makes no sense in the folder being shown (`None` for all inboxes).
+    /// Turns off what makes no sense in the folder being shown (`None` if it isn't one folder).
     pub fn allow_actions(&self, folder: Option<&Folder>) {
-        let role = folder.map_or(Role::Inbox, |f| f.role);
+        let role = match (self.view.get(), folder) {
+            (View::All(role), _) => role,
+            (_, Some(folder)) => folder.role,
+            _ => Role::Other,
+        };
         for (name, allowed) in [
             // On Gmail, archiving from a label would quietly remove the label.
             ("archive", role == Role::Inbox),
@@ -95,33 +102,65 @@ impl App {
     /// Moves the open conversation, with a few seconds to change your mind before the server
     /// is told.
     pub fn move_open(self: &Rc<Self>, target: Target) {
-        let Some((account, thread)) = self.open.borrow().clone() else {
-            return;
-        };
+        let open = self.open.borrow().clone();
+        if let Some((account, thread)) = open {
+            self.move_thread(&account, &thread, target);
+        }
+    }
+
+    /// The same for any conversation in the list.
+    pub fn move_thread(self: &Rc<Self>, account: &str, thread: &str, target: Target) {
         // Only the latest move can be undone.
         self.settle();
         let title = match target {
             Target::Archive => "Archived".to_owned(),
-            Target::Trash => "Moved to Trash".to_owned(),
+            Target::Trash | Target::Sent => "Moved to Trash".to_owned(),
             Target::Folder(id) => {
-                let folders = self.store.folders(&account).unwrap_or_default();
+                let folders = self.store.folders(account).unwrap_or_default();
                 let folder = folders.into_iter().find(|f| f.id == id);
                 format!("Moved to {}", folder.map_or(String::new(), |f| f.title))
             }
         };
         match self
             .store
-            .move_thread(&account, &thread, self.view.get(), target)
+            .move_thread(account, thread, self.view.get(), target)
         {
             Ok(true) => {}
             Ok(false) => return,
             Err(e) => return self.alert("Couldn't Move the Message", &e.to_string()),
         }
-        self.close_message();
+        let open = self.open.borrow().as_ref() == Some(&(account.to_owned(), thread.to_owned()));
+        if open {
+            self.close_message();
+        }
         self.refresh();
+        self.offer_undo(&title, |this| {
+            if let Err(e) = this.store.undo() {
+                this.alert("Couldn't Undo", &e.to_string());
+            }
+            this.refresh();
+        });
+    }
 
+    /// A message is ready to go. It leaves when the chance to undo has passed. Call `settle`
+    /// before queueing it, or ending an earlier undo would let it go as well.
+    pub fn sending(self: &Rc<Self>, id: i64) {
+        self.offer_undo("Sending…", move |this| this.edit(id));
+    }
+
+    pub fn say(&self, text: &str) {
         let toast = adw::Toast::builder()
-            .title(&title)
+            .title(text)
+            .use_markup(false)
+            .timeout(3)
+            .build();
+        self.toasts.add_toast(toast);
+    }
+
+    /// Shows a message with an Undo button. When it goes away, whatever was held is let go.
+    fn offer_undo(self: &Rc<Self>, title: &str, undo: impl Fn(&Rc<Self>) + 'static) {
+        let toast = adw::Toast::builder()
+            .title(title)
             .use_markup(false)
             .button_label("Undo")
             .timeout(5)
@@ -130,10 +169,7 @@ impl App {
         let weak = Rc::downgrade(self);
         toast.connect_button_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
-                if let Err(e) = this.store.undo() {
-                    this.alert("Couldn't Undo", &e.to_string());
-                }
-                this.refresh();
+                undo(&this);
             }
         });
         let weak = Rc::downgrade(self);
@@ -150,8 +186,8 @@ impl App {
         self.toasts.add_toast(toast);
     }
 
-    /// Ends the chance to undo the last move.
-    fn settle(&self) {
+    /// Ends the chance to undo the last move or message, and lets it go.
+    pub fn settle(&self) {
         // Taken in its own statement: dismissing calls back into the handler above.
         let toast = self.undo.take();
         if let Some(toast) = toast {
@@ -169,6 +205,13 @@ impl App {
     /// Gives the last changes a moment to reach the server. Anything left is sent next time.
     fn finish_before_closing(self: &Rc<Self>) -> glib::Propagation {
         self.settle();
+        let composers: Vec<_> = self.composers.borrow().iter().cloned().collect();
+        for composer in composers {
+            composer.window.close(); // saves the draft
+            if composer.window.is_visible() {
+                return glib::Propagation::Stop; // it couldn't, and says why
+            }
+        }
         if self.demo || self.store.waiting().unwrap_or(0) == 0 {
             return glib::Propagation::Proceed;
         }
@@ -182,7 +225,10 @@ impl App {
                 return glib::ControlFlow::Break; // opened again meanwhile
             }
             let waiting = this.store.waiting().unwrap_or(0) > 0;
-            if waiting && started.elapsed() < Duration::from_secs(5) {
+            // Stopping in the middle of sending would leave it unclear whether it went.
+            let sending = this.store.is_sending().unwrap_or(false);
+            let limit = Duration::from_secs(if sending { 120 } else { 5 });
+            if waiting && started.elapsed() < limit {
                 return glib::ControlFlow::Continue;
             }
             this.window.destroy();
@@ -202,13 +248,7 @@ impl App {
             .and_then(|a| self.store.folders(&a).ok())
             .unwrap_or_default();
         let current = self.view.get();
-        folders.retain(|f| {
-            let here = match current {
-                View::AllInboxes => f.role == Role::Inbox,
-                View::Folder(id) => f.id == id,
-            };
-            !here && !matches!(f.role, Role::Drafts | Role::Sent)
-        });
+        folders.retain(|f| !current.includes(f) && !matches!(f.role, Role::Drafts | Role::Sent));
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["navigation-sidebar"])
@@ -263,11 +303,13 @@ impl App {
         let addresses: Vec<&str> = accounts.iter().map(|a| a.address.as_str()).collect();
         let account = adw::ComboRow::builder()
             .title("Account")
+            // Below the title, where a long address fits.
+            .use_subtitle(true)
             .model(&gtk::StringList::new(&addresses))
             .selected(start as u32)
             .visible(accounts.len() > 1)
             .build();
-        let parent = adw::ComboRow::builder().title("Inside").build();
+        let parent = adw::ComboRow::builder().title("Parent Folder").build();
         // Folders can only go inside your own ones: Gmail's special folders don't allow it.
         let parents: Rc<RefCell<Vec<Folder>>> = Rc::default();
         let fill = {
@@ -279,10 +321,7 @@ impl App {
                     .folders(&ids[account as usize])
                     .unwrap_or_default();
                 folders.retain(|f| f.role == Role::Other);
-                let names = gtk::StringList::new(&["None"]);
-                for f in &folders {
-                    names.append(&format!("{}{}", "    ".repeat(f.depth as usize), f.title));
-                }
+                let names = parent_names(&folders);
                 parent.set_model(Some(&names));
                 parents.replace(folders);
             }
@@ -344,13 +383,237 @@ impl App {
         dialog.present(Some(&self.window));
     }
 
+    /// A folder of your own, with its account.
+    fn own_folder(&self, id: i64) -> Option<(Account, Folder)> {
+        self.accounts.borrow().iter().find_map(|account| {
+            let folders = self.store.folders(&account.id()).ok()?;
+            let folder = folders.into_iter().find(|f| f.id == id)?;
+            Some((account.clone(), folder))
+        })
+    }
+
+    pub fn rename_folder(self: &Rc<Self>, id: i64) {
+        let Some((account, folder)) = self.own_folder(id) else {
+            return;
+        };
+        let title = own_title(&folder).to_owned();
+        let name = adw::EntryRow::builder()
+            .title("Name")
+            .text(&title)
+            .activates_default(true)
+            .build();
+        let dialog = folder_dialog("Rename Folder", "Rename", &name);
+        let weak = dialog.downgrade();
+        name.connect_changed(move |name| {
+            if let Some(dialog) = weak.upgrade() {
+                let new = name.text();
+                let new = new.trim();
+                dialog.set_response_enabled("go", !new.is_empty() && new != title);
+            }
+        });
+        dialog.set_response_enabled("go", false);
+        dialog.set_focus(Some(&name));
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(Some("go"), move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                let title = name.text().trim().to_owned();
+                this.change_folder(&account, &folder, Place::Same, title);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    pub fn move_folder(self: &Rc<Self>, id: i64) {
+        let Some((account, folder)) = self.own_folder(id) else {
+            return;
+        };
+        let mut folders = self.store.folders(&account.id()).unwrap_or_default();
+        folders.retain(|f| f.role == Role::Other);
+        // It can't go inside itself, or inside anything it contains.
+        let start = folders.iter().position(|f| f.id == id).unwrap_or(0);
+        let inside = folders[start + 1..]
+            .iter()
+            .take_while(|f| f.depth > folder.depth)
+            .count();
+        let parent = folders[..start]
+            .iter()
+            .rposition(|f| f.depth < folder.depth)
+            .map_or(0, |n| n as u32 + 1);
+        folders.drain(start..=start + inside);
+        let row = adw::ComboRow::builder()
+            .title("Parent Folder")
+            .model(&parent_names(&folders))
+            .selected(parent)
+            .build();
+        let heading = format!("Move {}", own_title(&folder));
+        let dialog = folder_dialog(&heading, "Move", &row);
+        dialog.set_response_enabled("go", false);
+        let weak = dialog.downgrade();
+        row.connect_selected_notify(move |row| {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.set_response_enabled("go", row.selected() != parent);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(Some("go"), move |_, _| {
+            if let Some(this) = weak.upgrade() {
+                let place = (row.selected() as usize)
+                    .checked_sub(1)
+                    .and_then(|n| folders.get(n))
+                    .map_or(Place::Top, |f| Place::Inside(f.name.clone()));
+                let title = own_title(&folder).to_owned();
+                this.change_folder(&account, &folder, place, title);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn change_folder(
+        self: &Rc<Self>,
+        account: &Account,
+        folder: &Folder,
+        place: Place,
+        title: String,
+    ) {
+        let task = self
+            .engine
+            .borrow()
+            .rename_folder(account, folder.name.clone(), place, title);
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let text = match task.await {
+                Ok(Ok(())) => return this.refresh(),
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            this.alert("Couldn't Change the Folder", &text);
+        });
+    }
+
+    /// Answers the message being read.
+    pub fn answer(self: &Rc<Self>, kind: Answer) {
+        let open = self.open.borrow().clone();
+        let (Some((account, _)), Some(id)) = (open, self.reader.current.get()) else {
+            return;
+        };
+        let account = self
+            .accounts
+            .borrow()
+            .iter()
+            .find(|a| a.id() == account)
+            .cloned();
+        let (Some(account), Ok(Some(raw))) = (account, self.store.raw(id)) else {
+            return self.alert("Couldn't Open the Message", "It's no longer here.");
+        };
+        let when = satchel_core::message::date(&raw)
+            .or_else(|| self.reader.date())
+            .and_then(|d| glib::DateTime::from_unix_local(d).ok())
+            .and_then(|d| d.format("%-d %B %Y at %H:%M").ok())
+            .unwrap_or_default();
+        match kind {
+            Answer::Forward => {
+                let draft = compose::forward(&account, &raw, &when);
+                self.compose(draft, &account, &compose::attachments_of(&raw));
+            }
+            Answer::Reply | Answer::ReplyAll => {
+                let everyone = kind == Answer::ReplyAll;
+                let draft = compose::reply(&account, &raw, everyone, &when);
+                self.compose(draft, &account, &[]);
+            }
+        }
+    }
+
+    pub fn save_message(self: &Rc<Self>) {
+        let raw = self
+            .reader
+            .current
+            .get()
+            .and_then(|id| self.store.raw(id).ok().flatten());
+        let Some(raw) = raw else { return };
+        let name = file_name(&satchel_core::message::meta(&raw).subject);
+        let dialog = gtk::FileDialog::builder()
+            .title("Save Message")
+            .initial_name(name)
+            .build();
+        let this = self.clone();
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |file| {
+            // An error here only means the dialog was closed.
+            let Ok(file) = file else { return };
+            file.replace_contents_async(
+                raw,
+                None,
+                false,
+                gio::FileCreateFlags::REPLACE_DESTINATION,
+                gio::Cancellable::NONE,
+                move |result| match result {
+                    Ok(_) => this.say("Message saved"),
+                    Err((_, e)) => this.alert("Couldn't Save the Message", e.message()),
+                },
+            );
+        });
+    }
+
     /// The account of the folder being shown, if it's just one.
-    fn shown_account(&self) -> Option<String> {
+    pub fn shown_account(&self) -> Option<String> {
         let View::Folder(id) = self.view.get() else {
             return None;
         };
         let folders = self.folders().into_iter().flat_map(|(_, f)| f);
         folders.into_iter().find(|f| f.id == id).map(|f| f.account)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// A folder's own name. The title can also hold a parent that isn't in the list.
+fn own_title(folder: &Folder) -> &str {
+    folder.title.rsplit('/').next().unwrap_or_default()
+}
+
+/// Choices for where a folder goes, indented like the sidebar.
+fn parent_names(folders: &[Folder]) -> gtk::StringList {
+    let names = gtk::StringList::new(&["None (Top Level)"]);
+    for f in folders {
+        names.append(&format!("{}{}", "    ".repeat(f.depth as usize), f.title));
+    }
+    names
+}
+
+fn folder_dialog(heading: &str, action: &str, row: &impl IsA<gtk::Widget>) -> adw::AlertDialog {
+    let group = adw::PreferencesGroup::builder().width_request(340).build();
+    group.add(row);
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .extra_child(&group)
+        .default_response("go")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("go", action)]);
+    dialog.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+    dialog
+}
+
+/// A file name for a saved message, from its subject.
+fn file_name(subject: &str) -> String {
+    let name: String = subject
+        .chars()
+        .map(|c| {
+            if "/\\:*?\"<>|".contains(c) || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(80)
+        .collect();
+    match name.trim().trim_start_matches('.') {
+        "" => "message.eml".into(),
+        name => format!("{name}.eml"),
     }
 }
 

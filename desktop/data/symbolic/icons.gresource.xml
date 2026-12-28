@@ -3,10 +3,12 @@
   <gresource prefix="/io/github/michaelmassoni/Satchel/icons/scalable/actions">
     <file>satchel-archive-symbolic.svg</file>
     <file>satchel-attachment-symbolic.svg</file>
+    <file>satchel-compose-symbolic.svg</file>
     <file>satchel-drafts-symbolic.svg</file>
     <file>satchel-folder-symbolic.svg</file>
     <file>satchel-inbox-symbolic.svg</file>
     <file>satchel-junk-symbolic.svg</file>
+    <file>satchel-reply-symbolic.svg</file>
     <file>satchel-sent-symbolic.svg</file>
     <file>satchel-sidebar-symbolic.svg</file>
     <file>satchel-trash-symbolic.svg</file>

@@ -13,6 +13,88 @@ use crate::{Error, Result};
 pub struct Account {
     pub address: String,
     pub login: Login,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// What you can change about an account without signing in again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Your name, as other people see it.
+    pub name: String,
+    pub signature: String,
+    /// Every address at this account's domain is yours, so you can send from any of them.
+    pub any_address: bool,
+}
+
+/// Choices that aren't about one account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// Show All Sent, All Archive and so on, as well as All Inboxes.
+    pub combined: bool,
+    /// Who may load remote images without asking: addresses, or `@domain`.
+    pub images_from: Vec<String>,
+}
+
+impl Preferences {
+    pub fn loads_images(&self, address: &str) -> bool {
+        let address = address.to_lowercase();
+        let Some((_, domain)) = address.rsplit_once('@') else {
+            return false;
+        };
+        self.images_from.iter().any(|trusted| {
+            match trusted.strip_prefix('@') {
+                // Includes subdomains: newsletters often come from one.
+                Some(d) => domain == d || domain.strip_suffix(d).is_some_and(|s| s.ends_with('.')),
+                None => *trusted == address,
+            }
+        })
+    }
+
+    pub fn trust(&mut self, sender: &str) {
+        let sender = sender.to_lowercase();
+        if !self.images_from.contains(&sender) {
+            self.images_from.push(sender);
+            self.images_from.sort();
+        }
+    }
+}
+
+/// Domains where anyone can get an address, so trusting the whole domain would mean nothing.
+pub fn is_public_domain(domain: &str) -> bool {
+    const PUBLIC: [&str; 24] = [
+        "aol.com",
+        "bigpond.com",
+        "fastmail.com",
+        "gmail.com",
+        "gmx.com",
+        "gmx.de",
+        "gmx.net",
+        "googlemail.com",
+        "hey.com",
+        "hotmail.com",
+        "icloud.com",
+        "live.com",
+        "mac.com",
+        "mail.com",
+        "me.com",
+        "msn.com",
+        "optusnet.com.au",
+        "outlook.com",
+        "pm.me",
+        "proton.me",
+        "protonmail.com",
+        "yahoo.com",
+        "yandex.ru",
+        "zoho.com",
+    ];
+    let domain = domain.to_lowercase();
+    PUBLIC.contains(&domain.as_str())
+        || ["yahoo.", "hotmail.", "live.", "outlook."]
+            .iter()
+            .any(|p| domain.starts_with(p))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +176,20 @@ impl Paths {
         write_private(&self.accounts(), &text)
     }
 
+    /// Falls back to the defaults if the file is missing or unreadable.
+    pub fn load_preferences(&self) -> Preferences {
+        let text = read_if_present(&self.config.join("preferences.json"));
+        text.ok()
+            .flatten()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
+        let text = serde_json::to_string_pretty(preferences).expect("plain data");
+        write_private(&self.config.join("preferences.json"), &text)
+    }
+
     /// Accounts whose folders are hidden in the sidebar. Not worth an error if unreadable.
     pub fn load_collapsed(&self) -> Vec<String> {
         let text = read_if_present(&self.data.join("collapsed.json"));
@@ -165,6 +261,7 @@ mod tests {
             Account {
                 address: "Ann@example.com".into(),
                 login: Login::Google,
+                settings: Settings::default(),
             },
             Account {
                 address: "ann@example.org".into(),
@@ -173,12 +270,42 @@ mod tests {
                     imap: server(993, Security::Tls),
                     smtp: server(587, Security::StartTls),
                 },
+                settings: Settings {
+                    name: "Ann".into(),
+                    ..Settings::default()
+                },
             },
         ];
         paths.save_accounts(&accounts).unwrap();
         assert_eq!(paths.load_accounts().unwrap(), accounts);
         let mode = std::fs::metadata(paths.accounts()).unwrap().permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
+        // As saved before accounts had settings.
+        let old = r#"[{"address":"a@example.com","login":"google"}]"#;
+        write_private(&paths.accounts(), old).unwrap();
+        assert_eq!(
+            paths.load_accounts().unwrap()[0].settings,
+            Settings::default()
+        );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trusting_a_domain_covers_its_subdomains_only() {
+        let mut p = Preferences::default();
+        p.trust("@Shop.example");
+        p.trust("ann@example.com");
+        assert!(p.loads_images("News@mail.shop.example"));
+        assert!(p.loads_images("ANN@example.com"));
+        for other in [
+            "x@notshop.example",
+            "bob@example.com",
+            "",
+            "@",
+            "shop.example",
+        ] {
+            assert!(!p.loads_images(other), "{other}");
+        }
+        assert!(is_public_domain("yahoo.com.au") && !is_public_domain("shop.example"));
     }
 }

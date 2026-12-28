@@ -142,11 +142,13 @@ fn view(network: bool, hint: &gtk::Label) -> WebView {
     view
 }
 
-/// Opens web and mail links in the user's own apps, and nothing else.
+/// Opens web links in the user's browser, starts a message for mail links, and does nothing else.
 pub fn open_link(widget: &impl IsA<gtk::Widget>, uri: &str) {
     let allowed = glib::Uri::peek_scheme(uri)
-        .is_some_and(|s| ["http", "https", "mailto"].contains(&s.to_lowercase().as_str()));
-    if allowed {
+        .is_some_and(|s| ["http", "https"].contains(&s.to_lowercase().as_str()));
+    if uri.to_lowercase().starts_with("mailto:") {
+        let _ = widget.activate_action("win.compose", Some(&uri.to_variant()));
+    } else if allowed {
         let window = widget.root().and_downcast::<gtk::Window>();
         gtk::UriLauncher::new(uri).launch(window.as_ref(), gtk::gio::Cancellable::NONE, |_| ());
     }

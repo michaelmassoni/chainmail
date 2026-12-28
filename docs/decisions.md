@@ -47,3 +47,20 @@
 - **Opening a conversation marks all of it read.** Mark as Unread applies to its newest message.
 - **Deleted mail and spam** don't show up in conversations outside those folders.
 - **New mail** arrives through `IDLE` on the inbox. Other folders are checked every five minutes.
+- **Sending never repeats itself.** A message is marked as being sent, on disk, just before it's
+  handed over. If the connection or Satchel dies after that, it may have gone, so it waits in
+  Unsent for you to decide. Failures before that point (offline, for example) are retried.
+- **A resent message keeps its Message-ID** unless it was edited, so servers can spot a repeat.
+- **Send can be undone** for five seconds, like moving. Closing Satchel sends straight away.
+- **Drafts stay on this computer.** Saving them on the server too would leave copies to clean up.
+- **Copies in Sent** are added by Satchel after checking the message isn't there already. Gmail
+  adds its own.
+- **Any address at a domain** is a switch per account, off by default, because it's only right
+  when the whole domain is yours. Gmail doesn't have it: it replaces addresses it doesn't know.
+- **Mail links** fill in recipients, subject and text, never attachments or other headers.
+- **Trusted image senders** still have images blocked in Spam, or when the mail server's check says
+  the sender is forged. Trusting a domain covers its subdomains, and isn't offered for providers
+  where anyone can get an address.
+- **Suggestions** come from downloaded mail, people you've written to first. No address book.
+- **Renaming** is only for your own folders. The mail on this computer is kept, not downloaded again.
+- **Dragging** a conversation works within its own account, and not to Drafts or Sent.

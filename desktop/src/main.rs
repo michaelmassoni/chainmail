@@ -1,7 +1,9 @@
 mod actions;
 mod attachment;
+mod compose;
 mod desktop;
 mod list;
+mod preferences;
 mod reader;
 mod setup;
 mod sidebar;
@@ -25,6 +27,14 @@ const CSS: &str = "
 .account-2 { background: @purple_3; }
 .account-3 { background: @red_3; }
 .reader-text { background: none; }
+.sender-menu > button { padding: 2px 8px; margin-left: -8px; min-height: 0; }
+.dragged { padding: 6px 12px; }
+.field { min-height: 42px; }
+.field entry { outline: none; padding: 0 2px; }
+.suggestions > contents { padding: 0; }
+.sender-choice > button { background: none; box-shadow: none; padding-left: 2px; }
+.file { padding: 4px 6px 4px 10px; }
+row.takes-mail:drop(active) { background: alpha(@accent_bg_color, 0.35); box-shadow: none; }
 .toggle-folders { min-width: 22px; min-height: 22px; padding: 0; margin: -4px 0; }
 .link-hint { padding: 4px 10px; border-radius: 0 8px 0 0; }
 ";
@@ -49,9 +59,9 @@ fn main() {
         .application_id(APP_ID)
         .resource_base_path("/io/github/michaelmassoni/Satchel")
         .flags(if debug_run {
-            gio::ApplicationFlags::NON_UNIQUE
+            gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_COMMAND_LINE
         } else {
-            gio::ApplicationFlags::empty()
+            gio::ApplicationFlags::HANDLES_COMMAND_LINE
         })
         .build();
 
@@ -70,9 +80,23 @@ fn main() {
         app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
         app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
+        app.set_accels_for_action("win.compose::", &["<Control>n"]);
+    });
+    // `satchel mailto:…` starts a message, also when Satchel is already running.
+    app.connect_command_line(|app, line| {
+        app.activate();
+        for argument in line.arguments().iter().skip(1) {
+            let link = argument.to_string_lossy();
+            if link.to_lowercase().starts_with("mailto:")
+                && let Some(main) = main_window(app)
+            {
+                let _ = WidgetExt::activate_action(&main, "win.compose", Some(&link.to_variant()));
+            }
+        }
+        glib::ExitCode::SUCCESS
     });
     app.connect_activate(move |app| {
-        if let Some(window) = app.active_window() {
+        if let Some(window) = main_window(app) {
             window.present();
         } else if let Err(e) = window::open(app, started) {
             let dialog = adw::AlertDialog::new(Some("Satchel Can't Start"), Some(&e.to_string()));
@@ -86,6 +110,12 @@ fn main() {
     });
     let code = app.run();
     leave(code.get().into());
+}
+
+/// The window with the mail in it, as opposed to one for writing a message.
+fn main_window(app: &adw::Application) -> Option<adw::ApplicationWindow> {
+    let windows = app.windows().into_iter();
+    windows.filter_map(|w| w.downcast().ok()).next()
 }
 
 /// Exits without running libraries' own exit handlers. WebKitGTK 2.54 sometimes aborts in its
