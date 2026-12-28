@@ -51,6 +51,8 @@ mod imp {
         pub place_icon: gtk::Image,
         pub place_title: gtk::Label,
         pub key: std::cell::RefCell<Option<Key>>,
+        /// What the list calls this row.
+        pub item: glib::WeakRef<gtk::ListItem>,
         pub dot: gtk::Box,
         pub from: gtk::Label,
         pub count: gtk::Label,
@@ -211,6 +213,21 @@ impl Row {
                 label.remove_css_class("heading");
             }
         }
+        // The dot and the bold text say nothing to a screen reader.
+        if let Some(line) = w.item.upgrade() {
+            let unread = if t.unread { "Unread, " } else { "" };
+            let files = if t.has_attachments {
+                ", has attachments"
+            } else {
+                ""
+            };
+            let label = format!(
+                "{unread}{who}, {}, {}{files}",
+                subject(&t.subject),
+                short_date(t.date)
+            );
+            line.set_accessible_label(&label);
+        }
         w.account.set_visible(item.marker.is_some());
         if let Some(n) = item.marker {
             w.account.set_css_classes(&marker_classes(n));
@@ -274,6 +291,7 @@ impl List {
         factory.connect_setup(move |_, item| {
             if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
                 let row = glib::Object::new::<Row>();
+                row.imp().item.set(Some(item));
                 let mut made = made.borrow_mut();
                 made.retain(|r| r.upgrade().is_some());
                 made.push(row.downgrade());
@@ -480,6 +498,16 @@ impl List {
             .iter()
             .filter_map(|r| r.upgrade())
             .collect()
+    }
+
+    /// What a screen reader is told about a row in sight.
+    #[cfg(test)]
+    pub fn said(&self, key: &Key) -> Option<String> {
+        let rows = self.rows();
+        let row = rows
+            .iter()
+            .find(|r| r.is_mapped() && r.imp().key.borrow().as_ref() == Some(key))?;
+        Some(row.imp().item.upgrade()?.accessible_label().into())
     }
 
     /// The conversation with the keyboard focus.

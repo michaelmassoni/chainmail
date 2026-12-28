@@ -866,3 +866,77 @@ async fn emptying_spam_reaches_what_isnt_downloaded() {
     assert_eq!(on_server(&server, "Junk", "ALL").await, 1);
     assert_eq!(on_server(&server, "Trash", "ALL").await, 5);
 }
+
+#[tokio::test]
+async fn a_longer_period_fetches_what_was_left_out() {
+    let server = Server::start("period");
+    let mut imap = server.connect().await;
+    let store = Mutex::new(Store::in_memory().unwrap());
+    for n in 1..=5 {
+        imap.append("INBOX", &mail(n, None)).await.unwrap();
+    }
+    run(&mut imap, &store, 2).await;
+    let inbox = store.lock().unwrap().folders(ANN).unwrap()[0].clone();
+    let mut sync = async |days| {
+        let options = Options {
+            gmail: false,
+            days,
+            at_least: 2,
+        };
+        sync::folder(
+            &mut imap,
+            &store,
+            ANN,
+            inbox.id,
+            &inbox.name,
+            &options,
+            || (),
+        )
+        .await
+        .unwrap()
+    };
+    // Where a server says that nothing changed, a folder is skipped. This stops that.
+    {
+        let s = store.lock().unwrap();
+        let mut state = s.state(inbox.id).unwrap();
+        state.modseq = Some(7);
+        s.set_state(inbox.id, state, true).unwrap();
+        s.recheck().unwrap();
+        assert_eq!(s.state(inbox.id).unwrap().modseq, None);
+    }
+    let all = satchel_core::accounts::ALL_DAYS;
+    let since = sync(all).await.unwrap();
+    assert_eq!(subjects(&store).len(), 5);
+    // It's old mail, so it isn't announced as new.
+    let new = store.lock().unwrap().arrived(inbox.id, since).unwrap();
+    assert!(new.is_empty());
+
+    // Asking for less removes nothing.
+    sync(-2).await;
+    assert_eq!(subjects(&store).len(), 5);
+}
+
+#[tokio::test]
+async fn spam_goes_to_its_folder_and_back() {
+    let server = Server::start("spam");
+    let mut imap = server.connect().await;
+    let store = Mutex::new(Store::in_memory().unwrap());
+    imap.append("INBOX", &mail(1, None)).await.unwrap();
+    run(&mut imap, &store, 50).await;
+    let fail = |why| panic!("{why}");
+    for (from, to, inbox, spam) in [
+        (Role::Inbox, Target::Spam, 0, 1),
+        (Role::Junk, Target::Inbox, 1, 0),
+    ] {
+        {
+            let s = store.lock().unwrap();
+            let thread = s.threads(View::All(from)).unwrap().remove(0).thread;
+            assert!(s.move_thread(ANN, &thread, View::All(from), to).unwrap());
+            s.release().unwrap();
+        }
+        actions::run(&mut imap, &store, ANN, fail).await.unwrap();
+        assert_eq!(on_server(&server, "INBOX", "ALL").await, inbox);
+        // There was no such folder at first.
+        assert_eq!(on_server(&server, "Spam", "ALL").await, spam);
+    }
+}

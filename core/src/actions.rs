@@ -133,6 +133,8 @@ async fn find<S: Stream>(
             Target::Archive => f.role == Role::Archive,
             Target::Trash => f.role == Role::Trash,
             Target::Sent => f.role == Role::Sent,
+            Target::Spam => f.role == Role::Junk,
+            Target::Inbox => f.role == Role::Inbox,
             Target::Folder(id) => f.id == id,
         });
         Ok(found.map(|f| (f.id, f.name)))
@@ -149,7 +151,10 @@ async fn find<S: Stream>(
         Target::Archive => "Archive",
         Target::Trash => "Trash",
         Target::Sent => "Sent",
-        Target::Folder(_) => return Err(crate::Error::Refused("that folder is gone".into())),
+        Target::Spam => "Spam",
+        Target::Inbox | Target::Folder(_) => {
+            return Err(crate::Error::Refused("that folder is gone".into()));
+        }
     };
     imap.create(None, title).await?;
     sync::folders(imap, store, account).await?;

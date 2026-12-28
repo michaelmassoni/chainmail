@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use satchel_core::accounts::{Account, Login, Settings};
+use satchel_core::accounts::{ALL_DAYS, Account, Login, Settings};
 
 use crate::background;
 use crate::setup;
@@ -57,6 +57,7 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
     page.add(&folders);
 
     page.add(&running(app));
+    page.add(&how_far_back(app));
     page.add(&mail_links(app));
 
     let images = adw::PreferencesGroup::builder()
@@ -144,6 +145,38 @@ fn running(app: &Rc<App>) -> adw::PreferencesGroup {
             row.set_active(background::starts_at_login());
         }
     });
+    group
+}
+
+fn how_far_back(app: &Rc<App>) -> adw::PreferencesGroup {
+    const CHOICES: [(&str, i64); 4] = [
+        ("30 days", 30),
+        ("90 days", 90),
+        ("1 year", 365),
+        ("All mail", ALL_DAYS),
+    ];
+    let group = adw::PreferencesGroup::builder()
+        .title("Offline Mail")
+        .description("For your inboxes, sent mail and the folders you open. Older mail stays on the server, where search can find it.")
+        .build();
+    let days = app.preferences.borrow().days;
+    let row = adw::ComboRow::builder()
+        .title("Download")
+        .model(&gtk::StringList::new(&CHOICES.map(|(title, _)| title)))
+        .selected(CHOICES.iter().position(|(_, d)| *d >= days).unwrap_or(1) as u32)
+        .build();
+    let app = app.clone();
+    row.connect_selected_notify(move |row| {
+        let Some((_, days)) = CHOICES.get(row.selected() as usize) else {
+            return;
+        };
+        app.change_preferences(|p| p.days = *days);
+        let done = app.engine.borrow().set_days(*days);
+        if let Err(e) = done {
+            app.alert("Couldn't Change This", &e.to_string());
+        }
+    });
+    group.add(&row);
     group
 }
 

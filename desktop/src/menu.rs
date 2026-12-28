@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use satchel_core::store::{Folder, Role, Target, View};
 
-use crate::actions::Answer;
+use crate::actions::{Answer, can_be_spam};
 use crate::list::Key;
 use crate::window::App;
 
@@ -65,6 +65,8 @@ impl App {
         let keys = Rc::new(ticked.unwrap_or_else(|| vec![key.clone()]));
         self.list_stack
             .insert_action_group("message", Some(&self.menu_actions(&keys)));
+        // One that's still showing would keep its old size.
+        self.menu.popdown();
         self.menu.set_menu_model(Some(&self.menu_model(&keys)));
         let point = gtk::graphene::Point::new(x as f32, y as f32);
         if let Some(at) = self.list.view.compute_point(&self.list_stack, &point) {
@@ -104,6 +106,10 @@ impl App {
         add("delete", |this, keys| {
             this.move_threads(keys, Target::Trash)
         });
+        add("spam", |this, keys| this.move_threads(keys, Target::Spam));
+        add("not-spam", |this, keys| {
+            this.move_threads(keys, Target::Inbox)
+        });
         add("save", |this, keys| {
             if let Some((_, id, _)) = this.newest(keys) {
                 this.save_as(id);
@@ -127,25 +133,30 @@ impl App {
             for (label, action, _) in items.iter().filter(|(_, _, wanted)| *wanted) {
                 section.append(Some(label), Some(&format!("message.{action}")));
             }
-            menu.append_section(None, &section);
             section
         };
+        // An empty one would still leave a line.
+        let add = |section: gio::Menu| {
+            if section.n_items() > 0 {
+                menu.append_section(None, &section);
+            }
+        };
         let one = keys.len() == 1;
-        section(&[
+        add(section(&[
             ("Reply", "reply", one),
             ("Reply All", "reply-all", one),
             ("Forward", "forward", one),
-        ]);
+        ]));
         let unread: Vec<bool> = (0..self.list.len())
             .filter_map(|n| self.list.get(n))
             .filter(|i| keys.contains(&(i.thread.account.clone(), i.thread.thread.clone())))
             .map(|i| i.thread.unread)
             .collect();
         let roles = self.roles(keys);
-        section(&[
+        add(section(&[
             ("Mark as Read", "mark-read", unread.contains(&true)),
             ("Mark as Unread", "mark-unread", unread.contains(&false)),
-        ]);
+        ]));
         let folders = gio::Menu::new();
         for f in self.destinations(keys) {
             let label = format!("{}{}", "\u{2003}".repeat(f.depth as usize), f.title);
@@ -163,10 +174,19 @@ impl App {
         if folders.n_items() > 0 {
             moving.append_submenu(Some("Move to Folder"), &folders);
         }
+        for (label, action, wanted) in [
+            ("Mark as Spam", "spam", can_be_spam as fn(Role) -> bool),
+            ("Not Spam", "not-spam", |r| r == Role::Junk),
+        ] {
+            if roles.iter().all(|r| wanted(*r)) {
+                moving.append(Some(label), Some(&format!("message.{action}")));
+            }
+        }
         if roles.iter().all(|r| *r != Role::Trash) {
             moving.append(Some("Delete"), Some("message.delete"));
         }
-        section(&[("Save as File…", "save", one)]);
+        add(moving);
+        add(section(&[("Save as File…", "save", one)]));
         menu
     }
 
@@ -261,6 +281,8 @@ mod tests {
             .set_seen(&keys[4].0, &keys[4].1, this.view.get(), false)
             .unwrap();
         this.refresh();
+        wait(100);
+        assert!(this.list.said(&keys[4]).unwrap().starts_with("Unread"));
 
         // Coming to an unread one marks it read, which mustn't lose your place.
         this.list.selection.set_selected(4);
@@ -269,6 +291,11 @@ mod tests {
         assert!(!this.list.get(4).unwrap().thread.unread);
         assert_eq!(this.list.focused().as_ref(), Some(&keys[4]));
         assert_eq!(this.list.selection.selected(), 4);
+
+        let said = this.list.said(&keys[4]).unwrap();
+        assert!(
+            !said.starts_with("Unread") && said.contains(&this.list.get(4).unwrap().thread.subject)
+        );
 
         // Nor does mail arriving around it, even in conversations that are already listed.
         let mut items: Vec<_> = (0..this.list.len())
@@ -365,6 +392,33 @@ mod tests {
         undo.emit_by_name::<()>("button-clicked", &[]);
         undo.dismiss();
         assert_eq!((this.list.keys(), held(&this)), (keys.clone(), there));
+
+        // To Spam, and back out of it. The second one opens over the first.
+        popup(3);
+        popup(1);
+        press("spam");
+        let undo = this.undo.borrow().clone().unwrap();
+        assert_eq!(undo.title().unwrap(), "Marked as spam");
+        assert!(!this.list.keys().contains(&keys[1]));
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(this.list.keys(), keys);
+        let folders = this.folders().remove(1).1;
+        let spam = folders.iter().find(|f| f.role == Role::Junk).unwrap();
+        let spam = View::Folder(spam.id);
+        this.show_view(spam);
+        let junk = this.list.keys().remove(0);
+        wait(100);
+        let (x, y) = this.list.middle(&junk).unwrap();
+        this.open_menu(&junk, x, y);
+        wait(100);
+        press("not-spam");
+        assert_eq!(this.list.len(), 0);
+        let undo = this.undo.borrow().clone().unwrap();
+        assert_eq!(undo.title().unwrap(), "Moved to Inbox");
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        this.show_view(View::All(Role::Inbox));
 
         // On one of the ticked ones it means all of them, and otherwise only itself.
         this.toggle_selecting();

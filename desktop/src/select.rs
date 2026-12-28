@@ -5,6 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use satchel_core::store::{Role, Target};
 
+use crate::actions::can_be_spam;
 use crate::list::Key;
 use crate::window::App;
 
@@ -126,6 +127,8 @@ impl App {
         // On Gmail, archiving from a label would quietly remove the label.
         self.allow("archive", any && roles.iter().all(|r| *r == Role::Inbox));
         self.allow("delete", any && roles.iter().all(|r| *r != Role::Trash));
+        self.allow("spam", any && roles.iter().all(|r| can_be_spam(*r)));
+        self.allow("not-spam", any && roles.iter().all(|r| *r == Role::Junk));
         self.allow("mark-read", any);
         self.allow("mark-unread", any);
         let one_account = ticked.iter().all(|(account, _)| *account == ticked[0].0);

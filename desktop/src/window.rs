@@ -83,6 +83,7 @@ pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<R
     let accounts = paths.load_accounts()?;
     let preferences: Shared = Rc::new(RefCell::new(paths.load_preferences()));
     let (engine, mut events) = Engine::new(paths.clone())?;
+    let engine = engine.with_days(preferences.borrow().days);
     let store = Rc::new(Store::open(&paths.database())?);
 
     let this = Rc::new_cyclic(|weak: &std::rc::Weak<App>| {
@@ -412,6 +413,8 @@ impl App {
         });
         action("archive", |this| this.move_chosen(Target::Archive));
         action("delete", |this| this.move_chosen(Target::Trash));
+        action("spam", |this| this.move_chosen(Target::Spam));
+        action("not-spam", |this| this.move_chosen(Target::Inbox));
         action("mark-unread", |this| this.mark_chosen(false));
         action("new-folder", |this| this.new_folder(None, None));
         self.connect_actions();

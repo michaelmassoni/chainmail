@@ -22,10 +22,10 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(gmail: bool) -> Self {
+    pub fn new(gmail: bool, days: i64) -> Self {
         Self {
             gmail,
-            days: DAYS,
+            days,
             at_least: AT_LEAST,
         }
     }

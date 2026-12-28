@@ -49,6 +49,10 @@
   it read. On a ticked one it acts on all that are ticked. Answers are to its newest message.
 - **The list is updated in place.** The row with the focus is never taken out and put back, because
   GTK would then lose the place and start again from the top.
+- **Mark as Spam and Not Spam** move mail to Spam and back to the inbox, which is how mail servers
+  learn. It isn't offered for mail you sent, are writing or have deleted.
+- **How far back mail is downloaded** is one choice for all accounts, 90 days to start with. Choosing
+  more has every folder looked at again, and choosing less removes nothing.
 - **Empty Spam** moves everything to Trash, with the same chance to undo. Older spam that isn't
   downloaded follows, except what arrived since the last sync, because nobody has seen it.
 - **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with

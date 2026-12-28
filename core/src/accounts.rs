@@ -40,7 +40,12 @@ pub struct Preferences {
     /// Keep checking for mail after the window is closed.
     pub background: bool,
     pub notifications: bool,
+    /// How many days of mail to download. Older mail can still be found on the server.
+    pub days: i64,
 }
+
+/// For [`Preferences::days`]. Further back than email goes, but still a date servers understand.
+pub const ALL_DAYS: i64 = 36_500;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -49,6 +54,7 @@ impl Default for Preferences {
             images_from: Vec::new(),
             background: true,
             notifications: true,
+            days: crate::sync::DAYS,
         }
     }
 }

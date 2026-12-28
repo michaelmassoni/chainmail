@@ -70,6 +70,8 @@ impl App {
             ("archive", role == Role::Inbox),
             // Nothing is ever deleted for good.
             ("delete", role != Role::Trash),
+            ("spam", can_be_spam(role)),
+            ("not-spam", role == Role::Junk),
         ] {
             self.allow(name, allowed);
         }
@@ -131,6 +133,10 @@ impl App {
             (Target::Archive, n) => format!("{n} conversations archived"),
             (Target::Trash | Target::Sent, 1) => "Moved to Trash".to_owned(),
             (Target::Trash | Target::Sent, n) => format!("{n} conversations moved to Trash"),
+            (Target::Spam, 1) => "Marked as spam".to_owned(),
+            (Target::Spam, n) => format!("{n} conversations marked as spam"),
+            (Target::Inbox, 1) => "Moved to Inbox".to_owned(),
+            (Target::Inbox, n) => format!("{n} conversations moved to Inbox"),
             (Target::Folder(id), 1) => format!("Moved to {}", folder(id)),
             (Target::Folder(id), n) => format!("{n} conversations moved to {}", folder(id)),
         };
@@ -686,6 +692,11 @@ impl App {
         let folders = self.folders().into_iter().flat_map(|(_, f)| f);
         folders.into_iter().find(|f| f.id == id).map(|f| f.account)
     }
+}
+
+/// Mail you sent, are writing or have deleted isn't worth reporting.
+pub fn can_be_spam(role: Role) -> bool {
+    matches!(role, Role::Inbox | Role::Archive | Role::Other)
 }
 
 /// A menu that scrolls when there are many folders.

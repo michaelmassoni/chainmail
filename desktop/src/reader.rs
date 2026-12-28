@@ -172,6 +172,11 @@ impl Reader {
             .build();
         buttons.append(&move_to);
         let more = gio::Menu::new();
+        for (label, action) in [("Mark as Spam", "win.spam"), ("Not Spam", "win.not-spam")] {
+            let item = gio::MenuItem::new(Some(label), Some(action));
+            item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            more.append_item(&item);
+        }
         more.append(Some("Save as File…"), Some("win.save-message"));
         buttons.append(
             &gtk::MenuButton::builder()

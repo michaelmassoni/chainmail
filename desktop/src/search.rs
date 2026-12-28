@@ -454,6 +454,7 @@ const KEYS: &[(&str, Keys)] = &[
             ("f", "Forward", action!("win.forward")),
             ("e", "Archive", action!("win.archive")),
             ("Delete", "Delete", action!("win.delete")),
+            ("exclam", "Mark as spam", action!("win.spam")),
             ("u", "Mark as unread", action!("win.mark-unread")),
             ("Menu", "Show the menu", Key::Elsewhere),
             ("x", "Start or stop selecting", action!("win.select")),

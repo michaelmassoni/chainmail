@@ -260,6 +260,9 @@ pub enum Target {
     Trash,
     /// Only for filing copies of what you send.
     Sent,
+    /// Spam is created if missing as well. Many servers learn from what's moved in and out.
+    Spam,
+    Inbox,
     Folder(i64),
 }
 
@@ -520,6 +523,12 @@ impl Store {
         Ok(())
     }
 
+    /// Has the next sync look at every folder in full, even if nothing seems to have changed there.
+    pub fn recheck(&self) -> Result<()> {
+        self.db.execute("UPDATE folders SET modseq = NULL", [])?;
+        Ok(())
+    }
+
     /// Forgets a folder's contents, for when the server has renumbered it.
     pub fn reset_folder(&mut self, folder: i64) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -750,7 +759,7 @@ impl Store {
                       AND (NOT ?7 OR attachments > 0)
                       -- On Gmail it's in All Mail as well, until the server hears about it.
                       AND NOT EXISTS (SELECT 1 FROM actions
-                                      WHERE message = messages.id AND kind = 'trash')
+                                      WHERE message = messages.id AND kind IN ('trash', 'spam'))
                     GROUP BY account, thread ORDER BY newest DESC, thread LIMIT 200
                 ) hits
              ) found
@@ -821,7 +830,7 @@ impl Store {
     }
 
     /// Unread mail in a folder from this UID on, newest first.
-    pub(crate) fn arrived(&self, folder: i64, since: u32) -> Result<Vec<Arrival>> {
+    pub fn arrived(&self, folder: i64, since: u32) -> Result<Vec<Arrival>> {
         Ok(self
             .db
             .prepare(
@@ -958,6 +967,8 @@ impl Store {
         let (kind, to) = match target {
             Target::Archive => ("archive", None),
             Target::Trash | Target::Sent => ("trash", None),
+            Target::Spam => ("spam", None),
+            Target::Inbox => ("inbox", None),
             Target::Folder(id) => ("move", Some(id)),
         };
         let moved = self.db.execute(
@@ -1372,6 +1383,8 @@ impl Store {
             ("seen", _) => Change::Seen(true),
             ("unseen", _) => Change::Seen(false),
             ("archive", _) => Change::Move(Target::Archive),
+            ("spam", _) => Change::Move(Target::Spam),
+            ("inbox", _) => Change::Move(Target::Inbox),
             (_, Some(id)) => Change::Move(Target::Folder(id)),
             _ => Change::Move(Target::Trash),
         };

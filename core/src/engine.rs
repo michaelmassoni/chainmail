@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,7 @@ pub struct Engine {
     store: Arc<Mutex<Store>>,
     events: UnboundedSender<Event>,
     workers: HashMap<String, Worker>,
+    days: Arc<AtomicI64>,
 }
 
 impl Engine {
@@ -92,6 +94,7 @@ impl Engine {
             paths,
             events,
             workers: HashMap::new(),
+            days: Arc::new(AtomicI64::new(sync::DAYS)),
         };
         // Mail from before search existed. In small steps, so nothing else has to wait long.
         let store = engine.store.clone();
@@ -102,6 +105,21 @@ impl Engine {
             }
         });
         Ok((engine, receiver))
+    }
+
+    /// Sets how many days of mail to download. Asking for fewer removes nothing.
+    pub fn set_days(&self, days: i64) -> Result<()> {
+        if days > self.days.swap(days, Ordering::SeqCst) {
+            sync::lock(&self.store).recheck()?;
+            self.refresh();
+        }
+        Ok(())
+    }
+
+    /// The same at the start, when it's what was used last time.
+    pub fn with_days(self, days: i64) -> Self {
+        self.days.store(days, Ordering::SeqCst);
+        self
     }
 
     pub fn paths(&self) -> &Paths {
@@ -155,6 +173,7 @@ impl Engine {
             store: self.store.clone(),
             events: self.events.clone(),
             open: Vec::new(),
+            days: self.days.clone(),
         };
         let task = self.runtime.spawn(worker.run(receiver));
         let outbox = Outbox {
@@ -379,6 +398,7 @@ struct Connection<C> {
     events: UnboundedSender<Event>,
     /// Folders the user has looked at, which are kept fresh along with the inbox and sent mail.
     open: Vec<i64>,
+    days: Arc<AtomicI64>,
 }
 
 impl<S, F, C> Connection<C>
@@ -511,8 +531,9 @@ where
         };
         folders.retain(|f| rank(f.id, f.role) != usize::MAX);
         folders.sort_by_key(|f| rank(f.id, f.role));
-        let options = sync::Options::new(self.google);
         for folder in folders {
+            let days = self.days.load(Ordering::SeqCst);
+            let options = sync::Options::new(self.google, days);
             // A first download can take minutes, and your changes shouldn't wait for all of it.
             self.act(imap).await?;
             let since = sync::folder(
@@ -525,6 +546,10 @@ where
                 || self.changed(),
             )
             .await?;
+            if self.days.load(Ordering::SeqCst) > days {
+                // More was asked for meanwhile, so this folder isn't finished after all.
+                sync::lock(&self.store).recheck()?;
+            }
             if folder.role == Role::Inbox
                 && let Some(since) = since
             {
