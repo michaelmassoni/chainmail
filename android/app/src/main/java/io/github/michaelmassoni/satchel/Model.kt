@@ -2,6 +2,7 @@ package io.github.michaelmassoni.satchel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -9,6 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -21,16 +26,20 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.satchel_ffi.AccountInfo
 import uniffi.satchel_ffi.Action
+import uniffi.satchel_ffi.Answer
 import uniffi.satchel_ffi.Body
 import uniffi.satchel_ffi.Folder
 import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Listing
 import uniffi.satchel_ffi.Message
 import uniffi.satchel_ffi.Place
+import uniffi.satchel_ffi.Progress
 import uniffi.satchel_ffi.Satchel
 import uniffi.satchel_ffi.Status
+import uniffi.satchel_ffi.Unsent
+import uniffi.satchel_ffi.isLarge
 
-enum class Screen { MAIL, SETTINGS, ADD_ACCOUNT, JOURNAL }
+enum class Screen { MAIL, SETTINGS, ADD_ACCOUNT, JOURNAL, ACCOUNT, UNSENT }
 
 /** A conversation being read. */
 data class Opened(
@@ -45,7 +54,12 @@ data class Opened(
 )
 
 /** Something that can still be undone. */
-data class Done(val id: ULong, val title: String)
+data class Done(
+    val id: ULong,
+    val title: String,
+    /** The message being sent, if that's what it is. */
+    val letter: Long? = null,
+)
 
 /** A conversation waiting for a folder to be chosen. */
 data class Moving(
@@ -76,6 +90,13 @@ class Model(application: Application) : AndroidViewModel(application) {
         private set
     var done by mutableStateOf<Done?>(null)
         private set
+    var writing by mutableStateOf<Writing?>(null)
+        private set
+    var unsent by mutableStateOf(emptyList<Unsent>())
+        private set
+
+    /** The account whose settings are open. */
+    var account by mutableStateOf<String?>(null)
     var moving by mutableStateOf<Moving?>(null)
 
     private val choices = application.getSharedPreferences("choices", Context.MODE_PRIVATE)
@@ -102,6 +123,7 @@ class Model(application: Application) : AndroidViewModel(application) {
             val combined: List<Kind>,
             val place: Place,
             val listing: Listing,
+            val unsent: List<Unsent>,
         )
         val now = io {
             val folders = mail.folders()
@@ -117,11 +139,14 @@ class Model(application: Application) : AndroidViewModel(application) {
                 else -> folders.find { it.kind == Kind.INBOX }?.let { Place.Folder(it.id) }
                     ?: Place.All(Kind.INBOX)
             }
-            Now(mail.accounts(), folders, combined, place, mail.list(place, most.toUInt()))
+            val listing = mail.list(place, most.toUInt())
+            Now(mail.accounts(), folders, combined, place, listing, mail.unsent())
         } ?: return
         accounts = now.accounts
         folders = now.folders
         combined = now.combined
+        unsent = now.unsent
+        if (unsent.none(::isStuck)) app.forgetNotSent()
         if (place == wanted) {
             place = now.place
             listing = now.listing
@@ -140,6 +165,11 @@ class Model(application: Application) : AndroidViewModel(application) {
             io { it.open(next) }
             reload(it)
         }
+    }
+
+    fun showUnsent() {
+        opened = null
+        screen = Screen.UNSENT
     }
 
     /** Never recolour formatted mail. */
@@ -248,7 +278,8 @@ class Model(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun load(mail: Satchel, message: Message, images: Boolean) {
-        val body = io { mail.body(message.id, message.address, images) } ?: return
+        val now = opened ?: return
+        val body = io { mail.body(now.account, message.id, message.address, images) } ?: return
         opened?.takeIf { it.current == message.id }?.let { opened = it.copy(body = body) }
     }
 
@@ -292,7 +323,7 @@ class Model(application: Application) : AndroidViewModel(application) {
     fun undo(what: Done) = withMail {
         val undone = io { it.undo(what.id) } ?: return@withMail
         if (done == what) done = null
-        if (!undone) say("It's too late to undo that")
+        if (!undone) say("It's too late to undo that") else what.letter?.let(::edit)
         reload(it)
     }
 
@@ -302,7 +333,10 @@ class Model(application: Application) : AndroidViewModel(application) {
         if (done == what) done = null
         val mail = app.mail.value ?: return
         // Not tied to this screen, which may be on its way out.
-        app.background.execute { runCatching { mail.settle(what.id) } }
+        app.background.execute {
+            if (what.letter != null) app.stayAwakeToSend()
+            runCatching { mail.settle(what.id) }
+        }
     }
 
     fun chooseFolder(account: String, thread: String, from: Place) = withMail {
@@ -314,6 +348,168 @@ class Model(application: Application) : AndroidViewModel(application) {
         io { it.setUnread(account, thread, from, unread) }
         if (!unread) app.dismiss(account, thread)
         reload(it)
+    }
+
+    /** Starts a message, from what another app gave or from nothing. */
+    fun write(shared: Shared = Shared("", emptyList())) = withMail { mail ->
+        val letter = io { mail.write(shared.link, place) } ?: return@withMail
+        start(Writing(letter, reopened = false))
+        writing?.let { attach(it, shared.files) }
+    }
+
+    fun answer(kind: Answer) = withMail { mail ->
+        val now = opened ?: return@withMail
+        val message = now.messages.find { it.id == now.current } ?: now.messages.last()
+        val letter = io {
+            val when_ = Instant.ofEpochSecond(mail.writtenAt(message.id) ?: message.date)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("d MMMM yyyy 'at' HH:mm", Locale.ENGLISH))
+            mail.answer(now.account, message.id, kind, when_)
+        } ?: return@withMail
+        start(Writing(letter, reopened = false))
+    }
+
+    /** Opens a draft or unsent message again. */
+    fun edit(id: Long) = withMail { mail ->
+        if (writing?.id == id) return@withMail
+        val letter = io { mail.edit(id) } ?: return@withMail
+        start(Writing(letter, reopened = true))
+        reload(mail)
+    }
+
+    /** Android stopped the app while this was being written. */
+    fun resume(id: Long) = withMail { mail ->
+        val letter = withContext(Dispatchers.IO) { runCatching { mail.edit(id) } }.getOrNull()
+        if (letter != null) start(Writing(letter, reopened = true))
+    }
+
+    private suspend fun start(next: Writing) {
+        // Another app can start one while this is open.
+        writing?.let { if (it.changed() || it.reopened) putAwayNow(it) else drop(it) }
+        writing = next
+    }
+
+    suspend fun keep(w: Writing) {
+        val mail = app.mail.value ?: return
+        val typed = w.typed()
+        io { mail.save(w.id, typed) }
+    }
+
+    fun closeWriting() = withMail { mail ->
+        val w = writing ?: return@withMail
+        val typed = w.typed()
+        val blank = w.copying == 0 && (io { mail.isBlank(w.id, typed) } ?: return@withMail)
+        when {
+            blank -> drop(w)
+            w.changed() -> w.asking = Ask.CLOSE
+            w.reopened -> putAwayNow(w)
+            else -> drop(w)
+        }
+    }
+
+    fun putAway(w: Writing) = withMail { putAwayNow(w) }
+
+    private suspend fun putAwayNow(w: Writing) {
+        val mail = app.mail.value ?: return
+        val typed = w.typed()
+        io { mail.save(w.id, typed) } ?: return
+        if (writing === w) writing = null
+        say("Draft saved in Unsent")
+        reload(mail)
+    }
+
+    fun discard(w: Writing) = withMail { drop(w) }
+
+    private suspend fun drop(w: Writing) {
+        val mail = app.mail.value ?: return
+        io { mail.discard(w.id) } ?: return
+        if (writing === w) writing = null
+        reload(mail)
+    }
+
+    fun send(w: Writing, large: Boolean = false) {
+        if (w.busy) return
+        if (w.copying > 0) return say("Files are still being attached")
+        if (!large && isLarge(w.files.fold(0uL) { all, f -> all + f.size })) {
+            w.asking = Ask.LARGE
+            return
+        }
+        w.busy = true
+        val typed = w.typed()
+        withMail { mail ->
+            withContext(Dispatchers.IO) { runCatching { mail.send(w.id, typed) } }.onSuccess {
+                if (writing === w) writing = null
+                done = Done(it, "Sending…", w.id)
+            }.onFailure { e ->
+                w.problem = e.message?.replaceFirstChar(Char::uppercase) ?: "It couldn't be sent"
+            }
+            w.busy = false
+            reload(mail)
+        }
+    }
+
+    fun attach(w: Writing, files: List<Uri>) {
+        if (files.isNotEmpty()) w.problem = null
+        for (file in files) {
+            w.copying++
+            withMail { mail ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        copyIn(app, file) { name, kind, path -> mail.attach(w.id, name, kind, path) }
+                    }
+                }.onFailure {
+                    // Stays on screen, so the message doesn't go without it unnoticed.
+                    w.problem = if (it is TooLarge) it.message
+                    else "A file couldn't be attached. Try attaching it again."
+                }
+                io { mail.enclosed(w.id) }?.let { w.files = it }
+                w.copying--
+            }
+        }
+    }
+
+    fun detach(w: Writing, file: Long) = withMail { mail ->
+        io { mail.detach(w.id, file) }
+        io { mail.enclosed(w.id) }?.let { w.files = it }
+    }
+
+    fun leaveOut(w: Writing) = withMail { mail ->
+        val typed = w.typed()
+        io { mail.leaveOut(w.id, typed) } ?: return@withMail
+        w.original = null
+    }
+
+    fun quoteAsText(w: Writing) = withMail { mail ->
+        val typed = w.typed()
+        w.fill(io { mail.quoteAsText(w.id, typed) } ?: return@withMail)
+        w.original = null
+    }
+
+    fun sendFrom(w: Writing, address: String) = withMail { mail ->
+        val typed = w.typed()
+        w.fill(io { mail.changeSender(typed, address) } ?: return@withMail)
+    }
+
+    suspend fun senders(current: String) = app.mail.value?.let { mail ->
+        io { mail.senders(current) }
+    }
+
+    suspend fun suggest(text: String, cursor: UInt) = app.mail.value?.let { mail ->
+        io { mail.suggest(text, cursor) }
+    }
+
+    suspend fun setAccount(address: String, name: String, signature: String, any: Boolean) {
+        val mail = app.mail.value ?: return
+        io { mail.setAccount(address, name, signature, any) }
+        accounts = io { mail.accounts() } ?: return
+    }
+
+    /** Leaving the app: nothing should be lost if Android stops it. */
+    fun saveWriting() {
+        val w = writing ?: return
+        val mail = app.mail.value ?: return
+        val typed = w.typed()
+        app.background.execute { runCatching { mail.save(w.id, typed) } }
     }
 
     fun close() {
@@ -341,6 +537,9 @@ class Model(application: Application) : AndroidViewModel(application) {
         const val PAGE = 100
     }
 }
+
+/** It needs the user to decide what to do. */
+fun isStuck(m: Unsent) = m.progress == Progress.FAILED || m.progress == Progress.UNSURE
 
 fun allOf(kind: Kind) = when (kind) {
     Kind.INBOX -> "All Inboxes"

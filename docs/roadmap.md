@@ -12,8 +12,8 @@ selecting several messages, marking spam, choosing how far back to download.
 - Done: sign-in and background mail (works on a real phone)
 - Done: reading, with folders, conversations, HTML mail and attachments (being tried on a real phone)
 - Done: archive, delete, move, spam, with swipes and Undo (being tried on a real phone)
+- Done: writing, drafts, sharing into Satchel (being tried on a real phone)
 - Selecting several conversations at once
-- Writing, drafts, sharing into Satchel. Sending must also retry once with a fresh Google token
 - Search, preferences
 
 ## Later, if publishing

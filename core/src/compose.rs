@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::Account;
 use crate::message::{self, header, one_line};
+use crate::store::Store;
 use crate::{Error, Result};
+
+/// Most servers stop at 25 MB, and attachments grow by a third on the way.
+pub const LARGE: u64 = 18_000_000;
 
 /// A message being written. The address fields hold whatever has been typed so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -646,6 +650,42 @@ pub fn includes(typed: &str, address: &str) -> bool {
     addresses(typed).contains(&address.to_lowercase())
 }
 
+/// People who may be meant by what's being typed at `cursor`, ready to go in the field.
+pub fn suggest(store: &Store, text: &str, cursor: usize) -> Result<Vec<String>> {
+    let typed = around(text, cursor).1.trim();
+    if typed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut people = store.people(typed)?;
+    people.retain(|(_, address)| !includes(text, address));
+    Ok(people.iter().map(|(n, a)| person(n, a)).collect())
+}
+
+/// The address being typed at `cursor` (in characters), with what's before and after it.
+fn around(text: &str, cursor: usize) -> (&str, &str, &str) {
+    let at = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(i, _)| i);
+    let start = at - split(&text[..at]).last().map_or(0, |t| t.len());
+    let end = start + split(&text[start..]).first().map_or(0, |t| t.len());
+    (&text[..start], &text[start..end], &text[end..])
+}
+
+/// Puts a chosen person in place of what was typed. Returns the text and cursor position.
+pub fn complete(text: &str, cursor: usize, person: &str) -> (String, usize) {
+    let (before, _, after) = around(text, cursor);
+    let mut out = before.trim_end().to_owned();
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(person);
+    out.push_str(", ");
+    let cursor = out.chars().count();
+    out.push_str(after.trim_start_matches([',', ';', ' ']));
+    (out, cursor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -898,5 +938,19 @@ Content-Type: text/html\r\n\r\n<html><body bgcolor=red><p><b>Half</b> price</p><
         assert_eq!(swap_signature("Hello", "", "A"), "Hello\n\n-- \nA");
         assert_eq!(swap_signature("Edited", "Ann E.", "A"), "Edited");
         assert!(blank(&account(false)).is_blank("Ann E."));
+    }
+
+    #[test]
+    fn completing_replaces_only_what_is_being_typed() {
+        let bob = "Bob <bob@example.com>";
+        assert_eq!(
+            complete("bo", 2, bob),
+            ("Bob <bob@example.com>, ".into(), 23)
+        );
+        assert_eq!(
+            complete("\"Dee, D\" <d@example.com>, bo, é@example.com", 27, bob).0,
+            "\"Dee, D\" <d@example.com>, Bob <bob@example.com>, é@example.com"
+        );
+        assert_eq!(around("é, zo", 5), ("é,", " zo", ""));
     }
 }

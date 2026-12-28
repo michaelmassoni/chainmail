@@ -10,7 +10,7 @@ use lettre::address::Envelope;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::engine::Event;
-use crate::smtp::{self, Mailer};
+use crate::smtp::Mailer;
 use crate::store::{Sending, Store};
 use crate::sync::lock;
 use crate::{Error, Result};
@@ -57,12 +57,7 @@ where
             let next = lock(&self.store).next_to_send(&self.account)?;
             let Some(next) = next else { return Ok(()) };
             // Up to and including signing in, nothing has been handed over.
-            let ready = async {
-                let mailer = (self.connect)().await?;
-                smtp::check(&mailer).await?;
-                Ok::<_, Error>(mailer)
-            };
-            let mailer = match ready.await {
+            let mailer = match (self.connect)().await {
                 Ok(mailer) => mailer,
                 Err(e) if e.is_sign_in() => {
                     // Repeating a wrong password can lock an account, so wait to be asked.
@@ -101,7 +96,8 @@ where
     fn stopped(&self, message: &Sending, state: &str, why: &str) -> Result<()> {
         let why = match state {
             "unsure" => {
-                format!("This may already have been sent: the connection was lost ({why}).")
+                "This may already have been sent: the connection was lost before the server answered."
+                    .to_owned()
             }
             _ => format!("Not sent: {why}."),
         };

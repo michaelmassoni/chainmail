@@ -7,12 +7,14 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.app.Notification
 import android.os.PowerManager
+import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.satchel_ffi.Arrival
 import uniffi.satchel_ffi.Listener
+import uniffi.satchel_ffi.Progress
 import uniffi.satchel_ffi.Satchel
 import uniffi.satchel_ffi.Status
 
@@ -34,6 +36,11 @@ class SatchelApp : Application(), Listener {
     /** For calls into the core, which may block. */
     val background = Executors.newCachedThreadPool()
     private lateinit var awake: PowerManager.WakeLock
+    private lateinit var sending: PowerManager.WakeLock
+
+    /** Whether the app is on screen. */
+    @Volatile
+    var visible = false
 
     override fun onCreate() {
         super.onCreate()
@@ -41,8 +48,13 @@ class SatchelApp : Application(), Listener {
         awake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "satchel:sync")
             .apply { setReferenceCounted(false) }
+        sending = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "satchel:send")
+            .apply { setReferenceCounted(false) }
         getSystemService(NotificationManager::class.java).createNotificationChannels(
             listOf(
+                NotificationChannel(NOT_SENT, "Unsent mail", NotificationManager.IMPORTANCE_DEFAULT)
+                    .apply { description = "When a message couldn't be sent" },
                 NotificationChannel(NEW_MAIL, "New mail", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CONNECTED, "Connection", NotificationManager.IMPORTANCE_MIN)
                     .apply { description = "You can hide this one. Mail still arrives." },
@@ -67,6 +79,39 @@ class SatchelApp : Application(), Listener {
         awake.acquire(60_000)
         background.execute { mail.value?.check() }
     }
+
+    /** Keeps the phone awake while a message goes, for a few minutes at most. */
+    fun stayAwakeToSend() = sending.acquire(180_000)
+
+    private fun sendingEnded() {
+        if (sending.isHeld) sending.release()
+        changes.update { it + 1 }
+    }
+
+    override fun sent(account: String) {
+        sendingEnded()
+        if (visible) mainExecutor.execute {
+            Toast.makeText(this, "Message sent", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun notSent(account: String) {
+        sendingEnded()
+        val stuck = runCatching { mail.value?.unsent() }.getOrNull()?.firstOrNull(::isStuck) ?: return
+        val unsure = stuck.progress == Progress.UNSURE
+        val show = Intent(this, MainActivity::class.java).setAction(UNSENT)
+        val notification = Notification.Builder(this, NOT_SENT)
+            .setSmallIcon(R.drawable.ic_mail)
+            .setContentTitle(if (unsure) "A message may not have been sent" else "Message not sent")
+            .setContentText(stuck.subject.ifBlank { "To ${stuck.to}" })
+            .setContentIntent(PendingIntent.getActivity(this, 0, show, PendingIntent.FLAG_IMMUTABLE))
+            .setCategory(Notification.CATEGORY_ERROR)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(STUCK, notification)
+    }
+
+    fun forgetNotSent() = getSystemService(NotificationManager::class.java).cancel(STUCK)
 
     override fun changed(account: String) {
         changes.update { it + 1 }
@@ -166,11 +211,14 @@ class SatchelApp : Application(), Listener {
     companion object {
         const val NEW_MAIL = "new-mail"
         const val CONNECTED = "connected"
+        const val NOT_SENT = "not-sent"
         const val INBOX = "inbox"
+        const val UNSENT = "unsent"
         const val ACCOUNT = "account"
         const val THREAD = "thread"
         const val SUBJECT = "subject"
         private const val GROUP = "mail"
         private const val SUMMARY = 2
+        private const val STUCK = 3
     }
 }

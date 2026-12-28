@@ -130,6 +130,13 @@
 - **Dark mode** recolours HTML mail on Android 13 and later, using the web view's own feature. It can
   hide dark logos, so the original colours are one tap away, or can be kept for all mail. The desktop's
   web view has no such feature, so mail stays light there.
+- **Writing on the phone** follows the same rules: plain text, the original kept below, five seconds to
+  undo, drafts only on that phone, in Unsent. A message is saved from the moment it's opened, because
+  Android can stop the app at any time, and thrown away again if nothing was written.
+- **What other apps share** becomes a message to look over, never one that's sent. Only files that
+  Android has lent to Satchel are read, never a path, which could point at Satchel's own.
+- **A message that wasn't sent** gets a notification on the phone, since the app is usually closed by
+  the time that's known.
 - **An empty list** says why: mail on its way, out of reach, or really none. Folders other than the
   inbox and Sent are only downloaded once opened, and then come before anything else being downloaded.
 - **Swipes** default to "Move to…" on the right and Archive on the left, and can be changed. One that

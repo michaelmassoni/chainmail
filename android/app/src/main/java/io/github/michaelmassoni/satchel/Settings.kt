@@ -42,17 +42,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,8 @@ import com.google.android.gms.auth.api.identity.Identity
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -73,7 +78,7 @@ import uniffi.satchel_ffi.findServers
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Sheet(title: String, back: (() -> Unit)?, content: @Composable () -> Unit) = Scaffold(
+fun Sheet(title: String, back: (() -> Unit)?, content: @Composable () -> Unit) = Scaffold(
     topBar = {
         TopAppBar(
             title = { Text(title) },
@@ -174,7 +179,7 @@ private fun SwipeLine(title: String, now: Swipe, choose: (Swipe) -> Unit) {
 }
 
 @Composable
-private fun Dim(text: String) = Text(
+fun Dim(text: String) = Text(
     text,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     style = MaterialTheme.typography.bodySmall,
@@ -228,8 +233,17 @@ private fun Account(model: Model, account: AccountInfo, status: Status?) {
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .clickable(onClickLabel = "Change") {
+                    model.account = account.address
+                    model.screen = Screen.ACCOUNT
+                }
+                .padding(vertical = 8.dp),
+        ) {
             Text(account.address)
+            Dim(account.name.ifEmpty { "No name yet. Tap to add yours." })
             Dim(
                 when (status) {
                     null, is Status.Syncing -> "Checking for mail"
@@ -251,6 +265,61 @@ private fun Account(model: Model, account: AccountInfo, status: Status?) {
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** How mail from an account looks to others. Saved as you type. */
+@Composable
+fun AccountScreen(model: Model) = Sheet(
+    model.account ?: "",
+    { model.screen = Screen.SETTINGS },
+) {
+    val address = model.account ?: return@Sheet
+    val account = remember(address) { model.accounts?.find { it.address == address } } ?: return@Sheet
+    var name by remember { mutableStateOf(account.name) }
+    var signature by remember { mutableStateOf(account.signature) }
+    var any by remember { mutableStateOf(account.anyAddress) }
+    LaunchedEffect(address) {
+        snapshotFlow { Triple(name, signature, any) }.drop(1).conflate()
+            .collect { model.setAccount(address, it.first, it.second, it.third) }
+    }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+        Arrangement.spacedBy(16.dp),
+    ) {
+        OutlinedTextField(
+            name,
+            { name = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("Your name, as others see it") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words),
+        )
+        OutlinedTextField(
+            signature,
+            { signature = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("Signature") },
+            minLines = 3,
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+        )
+        // Gmail replaces addresses it doesn't know.
+        if (!account.google) {
+            Row(
+                Modifier.fillMaxWidth().toggleable(any, role = Role.Switch) { any = it },
+                Arrangement.spacedBy(16.dp),
+                Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Send from any address")
+                    Dim(
+                        "For when everything at ${address.substringAfterLast('@')} is yours. " +
+                            "Replies come from the address the message was sent to.",
+                    )
+                }
+                Switch(any, null)
+            }
+        }
     }
 }
 

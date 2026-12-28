@@ -414,16 +414,27 @@ async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
     }
 }
 
+/// Signs in to the outgoing server.
 async fn mailer(account: &Account, paths: &Paths) -> Result<Mailer> {
-    match &account.login {
+    let mailer = match &account.login {
         Login::Google => {
             let token = google_token(account, paths, None).await?;
-            smtp::gmail(&account.address, &token)
+            let mailer = smtp::gmail(&account.address, &token)?;
+            match smtp::check(&mailer).await {
+                // As above. Nothing has been handed over yet, so this can't send twice.
+                Err(Error::AuthRejected(_)) if keyring::has_vault() => {
+                    let token = google_token(account, paths, Some(&token)).await?;
+                    smtp::gmail(&account.address, &token)?
+                }
+                done => return done.map(|()| mailer),
+            }
         }
         Login::Password { username, smtp, .. } => {
-            smtp::password(smtp, username, &saved_secret(account).await?)
+            smtp::password(smtp, username, &saved_secret(account).await?)?
         }
-    }
+    };
+    smtp::check(&mailer).await?;
+    Ok(mailer)
 }
 
 /// What to do after waiting for news.

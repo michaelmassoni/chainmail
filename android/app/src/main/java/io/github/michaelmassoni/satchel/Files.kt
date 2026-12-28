@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -45,6 +46,41 @@ fun openAttachment(model: Model, message: Long, a: Attachment) = model.withMail 
     }
 }
 
+/** More than any mail server takes. */
+private const val MOST = 100_000_000L
+
+class TooLarge(name: String?) : Exception("${name ?: "That file"} is too large to send by mail.")
+
+/** Copies a file from another app to where the core can read it. */
+fun copyIn(context: Context, from: Uri, use: (name: String, kind: String, path: String) -> Unit) {
+    // A path instead could point at Satchel's own files, and other apps can ask for this.
+    check(from.scheme == "content") { "That file can't be attached" }
+    val resolver = context.contentResolver
+    val name = resolver.query(from, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    val kind = resolver.getType(from)
+    val copy = File.createTempFile("attach", null, context.cacheDir)
+    try {
+        val input = checkNotNull(resolver.openInputStream(from)) { "That file can't be opened" }
+        input.use { source ->
+            copy.outputStream().use { to ->
+                val buffer = ByteArray(64 * 1024)
+                var size = 0L
+                while (true) {
+                    val n = source.read(buffer)
+                    if (n < 0) break
+                    size += n
+                    if (size > MOST) throw TooLarge(name)
+                    to.write(buffer, 0, n)
+                }
+            }
+        }
+        use(name ?: "attachment", kind ?: "application/octet-stream", copy.path)
+    } finally {
+        copy.delete()
+    }
+}
+
 fun saveAttachment(model: Model, message: Long, a: Attachment, to: Uri) = model.withMail { mail ->
     val context = model.app
     val part = File.createTempFile("save", null, context.cacheDir)
@@ -62,7 +98,7 @@ fun saveAttachment(model: Model, message: Long, a: Attachment, to: Uri) = model.
     model.say("Saved")
 }
 
-/** Opens web and mail links in their own apps, and does nothing else. */
+/** Opens web links in the browser and mail links here, and does nothing else. */
 fun openLink(context: Context, link: String) {
     val uri = Uri.parse(link)
     val action = when (uri.scheme?.lowercase()) {
@@ -70,8 +106,11 @@ fun openLink(context: Context, link: String) {
         "mailto" -> Intent.ACTION_SENDTO
         else -> return
     }
+    val intent = Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // Mail links in mail are answered here.
+    if (action == Intent.ACTION_SENDTO) intent.setPackage(context.packageName)
     try {
-        context.startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(intent)
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(context, "No app can open this link", Toast.LENGTH_LONG).show()
     }

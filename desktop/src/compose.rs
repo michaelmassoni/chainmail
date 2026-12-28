@@ -14,9 +14,6 @@ use satchel_core::store::Store;
 use crate::web::Web;
 use crate::window::App;
 
-/// Most servers stop at 25 MB, and attachments grow by a third on the way.
-const LARGE: u64 = 18_000_000;
-
 pub struct Composer {
     app: Rc<App>,
     pub window: adw::Window,
@@ -737,7 +734,7 @@ impl Composer {
             .iter()
             .map(|(_, _, size)| size)
             .sum();
-        if size <= LARGE {
+        if size <= compose::LARGE {
             return self.send_now();
         }
         let dialog = adw::AlertDialog::new(
@@ -990,7 +987,8 @@ fn suggest(entry: &gtk::Entry, store: &Rc<Store>) {
             let Some(person) = found.borrow().get(n as usize).cloned() else {
                 return;
             };
-            let (text, cursor) = complete(&entry.text(), entry.position() as usize, &person);
+            let (text, cursor) =
+                compose::complete(&entry.text(), entry.position() as usize, &person);
             filling.set(true);
             entry.set_text(&text);
             entry.set_position(cursor as i32);
@@ -1014,29 +1012,18 @@ fn suggest(entry: &gtk::Entry, store: &Rc<Store>) {
             (entry.clone(), rows.clone(), people.clone(), store.clone());
         glib::idle_add_local_once(move || {
             let text = entry.text();
-            let (_, token, _) = around(&text, entry.position() as usize);
-            let token = token.trim();
-            let list = if token.is_empty() {
-                Vec::new()
-            } else {
-                store.people(token).unwrap_or_default()
-            };
+            let kept = compose::suggest(&store, &text, entry.position() as usize);
+            let kept = kept.unwrap_or_default();
             rows.remove_all();
-            let mut kept = Vec::new();
-            for (name, address) in list {
-                if compose::includes(&text, &address) {
-                    continue;
-                }
-                let person = compose::person(&name, &address);
+            for person in &kept {
                 rows.append(
                     &gtk::Label::builder()
-                        .label(&person)
+                        .label(person)
                         .xalign(0.0)
                         .ellipsize(pango::EllipsizeMode::End)
                         .max_width_chars(50)
                         .build(),
                 );
-                kept.push(person);
             }
             rows.select_row(rows.row_at_index(0).as_ref());
             if kept.is_empty() {
@@ -1082,34 +1069,6 @@ fn suggest(entry: &gtk::Entry, store: &Rc<Store>) {
         }
     });
     entry.add_controller(focus);
-}
-
-/// The address being typed at `cursor` (in characters), with what's before and after it.
-fn around(text: &str, cursor: usize) -> (&str, &str, &str) {
-    let at = text
-        .char_indices()
-        .nth(cursor)
-        .map_or(text.len(), |(i, _)| i);
-    let start = at - compose::split(&text[..at]).last().map_or(0, |t| t.len());
-    let end = start
-        + compose::split(&text[start..])
-            .first()
-            .map_or(0, |t| t.len());
-    (&text[..start], &text[start..end], &text[end..])
-}
-
-/// Puts a chosen person in place of what was typed. Returns the text and cursor position.
-fn complete(text: &str, cursor: usize, person: &str) -> (String, usize) {
-    let (before, _, after) = around(text, cursor);
-    let mut out = before.trim_end().to_owned();
-    if !out.is_empty() {
-        out.push(' ');
-    }
-    out.push_str(person);
-    out.push_str(", ");
-    let cursor = out.chars().count();
-    out.push_str(after.trim_start_matches([',', ';', ' ']));
-    (out, cursor)
 }
 
 #[cfg(test)]
@@ -1302,20 +1261,6 @@ mod tests {
         wait(200);
         assert!(app.windows().is_empty());
         assert!(this.store.unsent().unwrap().is_empty());
-    }
-
-    #[test]
-    fn completing_replaces_only_what_is_being_typed() {
-        let bob = "Bob <bob@example.com>";
-        assert_eq!(
-            complete("bo", 2, bob),
-            ("Bob <bob@example.com>, ".into(), 23)
-        );
-        assert_eq!(
-            complete("\"Dee, D\" <d@example.com>, bo, é@example.com", 27, bob).0,
-            "\"Dee, D\" <d@example.com>, Bob <bob@example.com>, é@example.com"
-        );
-        assert_eq!(around("é, zo", 5), ("é,", " zo", ""));
     }
 
     #[test]

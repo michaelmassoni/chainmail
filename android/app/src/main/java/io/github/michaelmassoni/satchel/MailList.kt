@@ -20,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -105,6 +106,11 @@ fun MailList(model: Model) {
                     scrollBehavior = bar,
                 )
             },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { model.write() }) {
+                    Icon(painterResource(R.drawable.lu_compose), "New message")
+                }
+            },
         ) { inside ->
             Column(Modifier.padding(top = inside.calculateTopPadding()).fillMaxSize()) {
                 Trouble(model)
@@ -147,7 +153,7 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
     LazyColumn(
         Modifier.fillMaxSize(),
         state,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottom),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottom + 88.dp),
     ) {
         if (listing == null) return@LazyColumn
         items(listing.conversations, key = { "${it.account} ${it.thread}" }) { c ->
@@ -335,24 +341,33 @@ private fun Coming(model: Model) {
 /** Says when mail can't be fetched, and what to do about it. */
 @Composable
 private fun Trouble(model: Model) {
+    if (model.unsent.any(::isStuck)) {
+        Notice("A message wasn't sent. Tap to see it.", model::showUnsent)
+    }
     val statuses by model.app.statuses.collectAsState()
     val known = model.accounts.orEmpty().map { it.address.lowercase() }
     val broken = statuses.entries.find { it.key in known && it.value is Status.SignInNeeded }
     val offline = known.isNotEmpty() && known.all { statuses[it] is Status.Offline }
     if (broken == null && !offline) return
-    Surface(
-        Modifier.fillMaxWidth().clickable(enabled = broken != null) {
+    if (broken != null) {
+        Notice("${broken.key} needs signing in again. Tap for settings.") {
             model.screen = Screen.SETTINGS
-        },
-        color = MaterialTheme.colorScheme.secondaryContainer,
-    ) {
-        Text(
-            broken?.let { "${it.key} needs signing in again. Tap for settings." }
-                ?: "Offline. New mail will arrive when you're connected.",
-            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        }
+    } else {
+        Notice("Offline. New mail will arrive when you're connected.", null)
     }
+}
+
+@Composable
+private fun Notice(text: String, go: (() -> Unit)?) = Surface(
+    Modifier.fillMaxWidth().clickable(enabled = go != null) { go?.invoke() },
+    color = MaterialTheme.colorScheme.secondaryContainer,
+) {
+    Text(
+        text,
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @Composable
@@ -375,6 +390,23 @@ private fun Folders(model: Model, drawer: DrawerState) {
                 val unread = model.folders.filter { it.kind == kind }.sumOf { it.unread }
                 Destination(allOf(kind), kind, 0, unread, model.place == Place.All(kind)) {
                     go(Place.All(kind))
+                }
+            }
+            if (model.unsent.isNotEmpty()) {
+                item(key = "unsent") {
+                    NavigationDrawerItem(
+                        label = { Text("Unsent") },
+                        selected = false,
+                        onClick = {
+                            model.showUnsent()
+                            scope.launch { drawer.close() }
+                        },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                        icon = {
+                            Icon(painterResource(R.drawable.lu_sent), null, Modifier.size(20.dp))
+                        },
+                        badge = { Text("${model.unsent.size}") },
+                    )
                 }
             }
             model.accounts.orEmpty().forEachIndexed { n, account ->

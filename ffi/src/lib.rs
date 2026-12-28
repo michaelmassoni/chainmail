@@ -3,12 +3,14 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod writing;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use satchel_core::accounts::{
     Account, Login, Paths, Preferences, Security, Server, Settings, is_public_domain,
 };
+use satchel_core::compose;
 use satchel_core::engine::{self, Engine, Event};
 use satchel_core::imap::Imap;
 use satchel_core::keyring::{self, Kind as SecretKind, Vault};
@@ -129,6 +131,9 @@ pub trait Listener: Send + Sync {
     /// How many messages are left to download into a folder.
     fn loading(&self, folder: i64, left: u32);
     fn new_mail(&self, mail: Vec<Arrival>);
+    fn sent(&self, account: String);
+    /// A message is waiting in `unsent` with what went wrong.
+    fn not_sent(&self, account: String);
     fn problem(&self, message: String);
 }
 
@@ -136,6 +141,11 @@ pub trait Listener: Send + Sync {
 pub struct AccountInfo {
     pub address: String,
     pub google: bool,
+    /// Your name, as others see it.
+    pub name: String,
+    pub signature: String,
+    /// Mail can be sent from any address at its domain.
+    pub any_address: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -321,6 +331,8 @@ pub struct Body {
     /// something. Pass one to `trust_images`.
     pub trust: Vec<String>,
     pub attachments: Vec<Attachment>,
+    /// Replying to everyone would reach more people than replying.
+    pub everyone: bool,
 }
 
 /// Looks up the mail servers for an address. They're only suggestions, to be shown to the user
@@ -347,6 +359,22 @@ fn in_background<T: Send + 'static>(work: impl Future<Output = T> + Send + 'stat
     Ok(runtime.block_on(work))
 }
 
+/// The latest action, which may still be undone.
+#[derive(Default)]
+struct Latest {
+    number: u64,
+    /// It was sending this message.
+    letter: Option<i64>,
+}
+
+impl Latest {
+    fn next(&mut self, letter: Option<i64>) -> u64 {
+        self.number += 1;
+        self.letter = letter;
+        self.number
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct Satchel {
     paths: Paths,
@@ -355,8 +383,8 @@ pub struct Satchel {
     store: Mutex<Store>,
     accounts: Mutex<Vec<Account>>,
     preferences: Mutex<Preferences>,
-    /// The latest action, which may still be undone. Kept locked while it's done or settled.
-    latest: Mutex<u64>,
+    /// Kept locked while something is done, undone or settled.
+    latest: Mutex<Latest>,
     /// Accounts the user has to sign in to again.
     waiting: Arc<Mutex<Vec<String>>>,
 }
@@ -394,21 +422,26 @@ impl Satchel {
         for account in &accounts {
             engine.start(account.clone());
         }
-        Ok(Arc::new(Self {
+        let this = Arc::new(Self {
             store: Mutex::new(Store::open(&paths.database())?),
             paths,
             engine: Mutex::new(engine),
             accounts: Mutex::new(accounts),
             preferences: Mutex::new(preferences),
-            latest: Mutex::new(0),
+            latest: Mutex::default(),
             waiting,
-        }))
+        });
+        this.forget_blanks()?;
+        Ok(this)
     }
 
     pub fn accounts(&self) -> Vec<AccountInfo> {
         let info = |a: &Account| AccountInfo {
             address: a.address.clone(),
             google: a.is_google(),
+            name: a.settings.name.clone(),
+            signature: a.settings.signature.clone(),
+            any_address: a.settings.any_address,
         };
         lock(&self.accounts).iter().map(info).collect()
     }
@@ -474,6 +507,26 @@ impl Satchel {
         drop(accounts);
         let removed = lock(&self.engine).remove(&account);
         wait(removed)
+    }
+
+    /// Changes how mail from an account looks to others.
+    pub fn set_account(
+        &self,
+        address: String,
+        name: String,
+        signature: String,
+        any_address: bool,
+    ) -> Result<()> {
+        let mut accounts = lock(&self.accounts);
+        if let Some(account) = accounts.iter_mut().find(|a| a.address == address) {
+            account.settings = Settings {
+                name: name.trim().to_owned(),
+                signature: signature.trim_end().to_owned(),
+                any_address,
+            };
+            self.paths.save_accounts(&accounts)?;
+        }
+        Ok(())
     }
 
     /// Checks for mail without having been asked to, such as when the network comes back.
@@ -573,7 +626,13 @@ impl Satchel {
 
     /// What a message says. Remote images are only let through for trusted senders, or if
     /// `images` is set because the user asked.
-    pub fn body(&self, message: i64, address: String, images: bool) -> Result<Body> {
+    pub fn body(
+        &self,
+        account: String,
+        message: i64,
+        address: String,
+        images: bool,
+    ) -> Result<Body> {
         let (raw, spam) = {
             let store = lock(&self.store);
             (
@@ -593,7 +652,13 @@ impl Satchel {
         {
             trust.push(format!("@{domain}"));
         }
+        let account = lock(&self.accounts)
+            .iter()
+            .find(|a| a.id() == account)
+            .cloned();
+        let everyone = account.is_some_and(|a| !compose::reply(&a, &raw, true, "").cc.is_empty());
         Ok(Body {
+            everyone,
             text: if body.html.is_some() {
                 Vec::new()
             } else {
@@ -680,30 +745,37 @@ impl Satchel {
         let mut latest = lock(&self.latest);
         let store = lock(&self.store);
         store.release()?;
-        *latest += 1;
+        let number = latest.next(None);
         let moved = store.move_thread(&account, &thread, place.into(), target)?;
-        Ok(moved.then_some(*latest))
+        Ok(moved.then_some(number))
     }
 
-    /// False if it's too late.
+    /// False if it's too late. A message being sent becomes a draft again.
     pub fn undo(&self, action: u64) -> Result<bool> {
         let mut latest = lock(&self.latest);
-        if *latest != action {
+        if latest.number != action {
             return Ok(false);
         }
-        *latest += 1;
-        lock(&self.store).undo()?;
-        Ok(true)
+        let letter = latest.letter;
+        latest.next(None);
+        let store = lock(&self.store);
+        match letter {
+            Some(id) => Ok(store.reopen(id)?),
+            None => {
+                store.undo()?;
+                Ok(true)
+            }
+        }
     }
 
     /// Ends the chance to undo, and tells the server. Does nothing if something else was done
     /// since, which has a chance of its own.
     pub fn settle(&self, action: u64) -> Result<()> {
         let mut latest = lock(&self.latest);
-        if *latest != action {
+        if latest.number != action {
             return Ok(());
         }
-        *latest += 1;
+        latest.next(None);
         lock(&self.store).release()?;
         self.check();
         Ok(())
@@ -759,9 +831,9 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn tell(listener: &dyn Listener, event: Event) {
     match event {
-        Event::Changed(account) | Event::Sent(account) | Event::NotSent(account) => {
-            listener.changed(account)
-        }
+        Event::Changed(account) => listener.changed(account),
+        Event::Sent(account) => listener.sent(account),
+        Event::NotSent(account) => listener.not_sent(account),
         Event::Status(account, status) => listener.status(
             account,
             match status {
@@ -800,6 +872,8 @@ mod tests {
         fn status(&self, _: String, _: Status) {}
         fn loading(&self, _: i64, _: u32) {}
         fn new_mail(&self, _: Vec<Arrival>) {}
+        fn sent(&self, _: String) {}
+        fn not_sent(&self, _: String) {}
         fn problem(&self, _: String) {}
     }
 
@@ -870,6 +944,115 @@ mod tests {
         assert!(!mail.undo(third).unwrap());
         assert!(listed().is_empty());
         assert_eq!(act(&threads[1]), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_is_kept_until_it_is_sent_or_discarded() {
+        use writing::{Answer, Progress, Typed};
+        let dir = std::env::temp_dir().join(format!("satchel-writing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || Satchel::new(dir.to_str().unwrap().into(), Arc::new(App), Arc::new(App));
+        let mail = open().unwrap();
+        // Known here, but not to the engine, which would try to connect.
+        for (address, signature) in [("ann@example.org", "Ann"), ("ann@work.example", "Dr Ann")] {
+            lock(&mail.accounts).push(Account {
+                address: address.into(),
+                login: Login::Google,
+                settings: Settings {
+                    name: "Ann".into(),
+                    signature: signature.into(),
+                    any_address: address.contains("work"),
+                },
+            });
+        }
+        let accounts = lock(&mail.accounts).clone();
+        let inbox = Place::All { kind: Kind::Inbox };
+        let html = b"From: Bob <bob@example.com>\r\nTo: ann@example.org, c@example.com\r\n\
+            Subject: Plans\r\nMessage-ID: <1@x>\r\nContent-Type: text/html\r\n\r\n<p>Hi <b>Ann</b>";
+        let message = {
+            let mut store = lock(&mail.store);
+            let folders = [("Inbox".to_owned(), "Inbox".to_owned(), Role::Inbox)];
+            store.set_folders("ann@example.org", &folders).unwrap();
+            let folder = store.folders("ann@example.org").unwrap()[0].id;
+            let message = Incoming {
+                uid: 1,
+                key: "1",
+                thread: None,
+                date: 1,
+                seen: true,
+                flagged: false,
+                meta: &message::meta(html),
+                raw: html,
+            };
+            store.add("ann@example.org", folder, &message).unwrap();
+            let thread = store.threads(View::All(Role::Inbox)).unwrap()[0]
+                .thread
+                .clone();
+            store
+                .thread("ann@example.org", &thread, View::All(Role::Inbox))
+                .unwrap()[0]
+                .id
+        };
+        let body = |id| {
+            mail.body(
+                "ann@example.org".into(),
+                id,
+                "bob@example.com".into(),
+                false,
+            )
+        };
+        assert!(body(message).unwrap().everyone);
+
+        // An answer brings the original along, until it's turned into text.
+        let answer = |kind| {
+            let when = "1 January 2026 at 10:00".into();
+            mail.answer("ann@example.org".into(), message, kind, when)
+        };
+        let letter = answer(Answer::ReplyAll).unwrap();
+        assert_eq!(letter.typed.to, "Bob <bob@example.com>");
+        assert_eq!(letter.typed.cc, "c@example.com");
+        assert!(letter.original.unwrap().answers);
+        let typed = mail.quote_as_text(letter.id, letter.typed).unwrap();
+        assert!(typed.body.ends_with("wrote:\n> Hi Ann\n"));
+        assert!(mail.edit(letter.id).unwrap().original.is_none());
+
+        // Another account brings its own signature, and only real addresses work.
+        let typed = mail
+            .change_sender(typed, "shop@work.example".into())
+            .unwrap();
+        assert!(typed.body.contains("-- \nDr Ann\n"));
+        assert!(
+            mail.change_sender(typed.clone(), "x@example.org".into())
+                .is_err()
+        );
+        let bad = Typed {
+            to: "bob".into(),
+            ..typed.clone()
+        };
+        assert!(mail.send(letter.id, bad).is_err());
+
+        // Undo gives it back, as it was. Moving something else ends the chance to.
+        let sent = mail.send(letter.id, typed.clone()).unwrap();
+        assert_eq!(mail.unsent().unwrap()[0].progress, Progress::Waiting);
+        assert!(mail.send(letter.id, typed.clone()).is_err());
+        assert!(mail.undo(sent).unwrap());
+        assert_eq!(mail.edit(letter.id).unwrap().typed, typed);
+        let raw = lock(&mail.store).outgoing(letter.id).unwrap().unwrap();
+        assert_eq!(raw.account, "ann@work.example");
+        assert!(raw.draft.in_reply_to.is_some());
+
+        // Only what has something in it survives the app being stopped.
+        let blank = mail.write(String::new(), inbox).unwrap();
+        assert!(mail.is_blank(blank.id, blank.typed).unwrap());
+        assert_eq!(mail.unsent().unwrap().len(), 2);
+        mail.paths.save_accounts(&[]).unwrap();
+        drop(mail);
+        let mail = open().unwrap();
+        *lock(&mail.accounts) = accounts;
+        mail.forget_blanks().unwrap();
+        let left: Vec<i64> = mail.unsent().unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(left, [letter.id]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

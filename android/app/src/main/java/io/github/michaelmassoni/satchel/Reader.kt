@@ -3,6 +3,7 @@ package io.github.michaelmassoni.satchel
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -86,6 +88,11 @@ fun Reader(model: Model, opened: Opened) {
                 },
                 scrollBehavior = bar,
             )
+        },
+        bottomBar = {
+            Box(Modifier.background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding()) {
+                Answers(model, opened.body?.everyone == true)
+            }
         },
     ) { inside ->
         key(opened.account, opened.thread) {
@@ -237,7 +244,7 @@ private fun Contents(model: Model, message: Message, body: Body) {
 
 /** Whether formatted mail is recoloured to be dark, unless asked otherwise for one message. */
 @Composable
-private fun darkens(model: Model) =
+fun darkens(model: Model) =
     canDarken && isSystemInDarkTheme() && !model.originalColours
 
 @Composable
