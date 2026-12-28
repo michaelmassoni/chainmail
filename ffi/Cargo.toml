@@ -1,0 +1,36 @@
+[package]
+name = "satchel-ffi"
+description = "UniFFI bindings over satchel-core for the Android app"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Kept out of the main workspace so desktop builds never pull in UniFFI. Built by
+# android/app/build.gradle.kts through cargo-ndk.
+[workspace]
+members = [".", "uniffi-bindgen"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "satchel_ffi"
+
+[dependencies]
+satchel-core = { path = "../core" }
+pollster = "0.4"
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+uniffi = "0.33"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+ndk-context = "0.1"
+rustls-platform-verifier = "0.7"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

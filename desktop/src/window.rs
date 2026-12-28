@@ -904,6 +904,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             from_name: "Fern & Field <b>".into(),
             subject: "Seeds <i>& bulbs</i>".into(),
             preview: String::new(),
+            date: 0,
         }]),
         Ok("search") => {
             app.search_for("seed");

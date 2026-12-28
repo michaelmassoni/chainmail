@@ -18,3 +18,15 @@ Keep that file out of any repository. Check it with:
 
 This opens your browser, saves the sign-in to your keyring, and tests IMAP and SMTP. It sends
 nothing and changes no mail.
+
+## Android
+
+The phone's own Google account is used, so there is no file to copy. In the same project, add a
+second client under <https://console.cloud.google.com/auth/clients>:
+
+1. Choose **Android** as the application type.
+2. Package name: `io.github.michaelmassoni.Satchel`
+3. SHA-1 certificate fingerprint of the released app:
+   `B3:0A:D5:47:66:E4:85:0B:33:FC:5F:4C:66:C7:3B:EF:27:C7:F3:37`
+
+A build signed with another key, such as a debug build, needs a client with that key's fingerprint.

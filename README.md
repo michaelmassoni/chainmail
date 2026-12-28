@@ -20,6 +20,11 @@ A minimal native email app for Linux: one unified inbox, and nothing that isn't 
 - **At home on GNOME-style desktops:** GTK 4 and libadwaita, light and dark
 - **Any address on your own domain** can send and receive
 
+**Android:** an early test app is in `android/`. It signs in and notifies you of new mail, but
+can't read or write it yet. Install it with [Obtainium](https://obtainium.imranr.dev/) from
+`https://github.com/michaelmassoni/satchel`, with **Filter APKs by regular expression** set to
+`^satchel-android-`. Gmail needs one more step: see [docs/gmail-setup.md](docs/gmail-setup.md#android).
+
 **Status:** early development. Works day to day with Gmail and an IMAP host, but has had
 little testing beyond that.
 

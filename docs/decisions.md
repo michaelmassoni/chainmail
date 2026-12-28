@@ -109,3 +109,17 @@
 - **Closing a message being written** asks whether to keep it as a draft, unless nothing was
   changed since it opened. It's still saved while you write, in case something goes wrong. Quitting
   asks too, but logging out can't wait for an answer, so it saves.
+
+## Android
+
+- **The same core.** `ffi/` exposes it to Kotlin. It is outside the main workspace, so desktop builds
+  don't need Android's tools.
+- **Instant mail** needs a connection held open by a foreground service, since there is no push
+  server. Android requires a permanent notification for that, which can be hidden, and an exemption
+  from battery limits, or it cuts the connection while the phone sleeps.
+- **A check every 15 minutes** as well, because a dead connection looks like a quiet one to a
+  sleeping phone. It leaves out accounts whose password was refused.
+- **Gmail** uses Google Play services, because Google no longer allows the desktop's browser method on
+  Android. It keeps the sign-in; Satchel only ever holds short-lived tokens.
+- **Passwords** are encrypted with a key in Android's Keystore, and left out of backups.
+- **The journal** in the test app records times and delays, never what a message says.

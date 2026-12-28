@@ -7,6 +7,8 @@ Run everything inside the dev shell: `nix develop -c cargo ...`.
 | `core/` | `satchel-core`: sign-in, IMAP, SMTP, keyring. No GTK |
 | `cli/` | `satchel-probe`: checks a real Google account, read-only |
 | `desktop/` | `satchel`: the GTK app |
+| `ffi/` | `satchel-ffi`: the core for Kotlin, through UniFFI. A workspace of its own |
+| `android/` | the Android app (Kotlin, Compose) |
 
 ## Checking the window without opening one
 
@@ -49,3 +51,17 @@ menu or window; `debug_run` in `window.rs` has the names.
 Measured off-screen on 2026-12-28 (first frame, after a warm-up run): about 520 ms with 66
 messages and 700 ms with 10,000 conversations. GTK's startup and the first draw are most of it.
 For quick measuring builds use `cargo build --profile perf`; the package takes much longer.
+
+## Android
+
+    nix develop .#android -c sh -c 'cd android && gradle assembleRelease'   # debug key
+    build-aux/release-android.sh --build                                    # release key
+    build-aux/release-android.sh                                            # and publish
+
+Raise `appVersion` in `android/app/build.gradle.kts` for each release. The release key is in
+`~/.local/share/satchel-signing/`, outside the repository. **Losing it means installed apps can't be
+updated**, so keep a backup.
+
+`rustls-platform-verifier` in `build.gradle.kts` must match `rustls-platform-verifier-android` in
+`ffi/Cargo.lock`. It refuses certificates from public authorities that name no revocation list, so
+a test server's authority has to be added as a private one.

@@ -918,8 +918,17 @@ async fn a_longer_period_fetches_what_was_left_out() {
 
 #[tokio::test]
 async fn spam_goes_to_its_folder_and_back() {
-    let server = Server::start("spam");
+    // Servers call it either, and there may be no such folder at first.
+    spam_round_trip("spam", None, "Spam").await;
+    spam_round_trip("junk", Some("Junk"), "Junk").await;
+}
+
+async fn spam_round_trip(name: &str, existing: Option<&str>, folder: &str) {
+    let server = Server::start(name);
     let mut imap = server.connect().await;
+    if let Some(existing) = existing {
+        imap.create(None, existing).await.unwrap();
+    }
     let store = Mutex::new(Store::in_memory().unwrap());
     imap.append("INBOX", &mail(1, None)).await.unwrap();
     run(&mut imap, &store, 50).await;
@@ -936,7 +945,9 @@ async fn spam_goes_to_its_folder_and_back() {
         }
         actions::run(&mut imap, &store, ANN, fail).await.unwrap();
         assert_eq!(on_server(&server, "INBOX", "ALL").await, inbox);
-        // There was no such folder at first.
-        assert_eq!(on_server(&server, "Spam", "ALL").await, spam);
+        assert_eq!(on_server(&server, folder, "ALL").await, spam);
     }
+    let folders = store.lock().unwrap().folders(ANN).unwrap();
+    assert_eq!(folders.iter().filter(|f| f.role == Role::Junk).count(), 1);
+    assert!(existing.is_none() || folders.iter().all(|f| f.name != "Spam"));
 }

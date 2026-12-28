@@ -46,11 +46,23 @@ pub enum Error {
     Store(#[from] rusqlite::Error),
     #[error("couldn't read the settings file: {0}")]
     Settings(String),
+    #[error("couldn't reach the saved passwords: {0}")]
+    Vault(String),
+    #[cfg(not(target_os = "android"))]
     #[error("keyring error: {0}")]
     Keyring(#[from] oo7::Error),
 }
 
 impl Error {
+    /// Signing in failed in a way that trying again won't fix.
+    pub fn is_sign_in(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        if matches!(self, Self::Keyring(_)) {
+            return true;
+        }
+        matches!(self, Self::SignInExpired | Self::AuthRejected(_))
+    }
+
     /// The server understood and said no, so asking again won't help.
     pub fn is_refusal(&self) -> bool {
         use async_imap::error::Error as Imap;

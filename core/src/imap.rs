@@ -98,7 +98,13 @@ async fn within<T, E: Into<Error>>(
 /// A plain "no" from the server means the details are wrong, not that something broke.
 fn rejected(error: async_imap::error::Error) -> Error {
     match error {
-        async_imap::error::Error::No(why) => Error::AuthRejected(why.to_string()),
+        async_imap::error::Error::No(why) => {
+            // The library wraps what the server said: `code: None, info: Some("…")`.
+            let said = why
+                .split_once("info: Some(\"")
+                .and_then(|(_, rest)| rest.strip_suffix("\")"));
+            Error::AuthRejected(said.unwrap_or(&why).replace("\\\"", "\""))
+        }
         other => other.into(),
     }
 }
@@ -558,7 +564,7 @@ fn role(name: &str, title: &str, attributes: &[NameAttribute<'_>]) -> Role {
     match last.strip_prefix("inbox/").unwrap_or(last) {
         "archive" | "archives" => Role::Archive,
         "drafts" => Role::Drafts,
-        "junk" | "spam" | "junk email" => Role::Junk,
+        "junk" | "spam" | "junk email" | "junk e-mail" | "junk mail" | "bulk mail" => Role::Junk,
         "sent" | "sent items" | "sent messages" | "sent mail" => Role::Sent,
         "trash" | "deleted items" | "deleted messages" | "bin" => Role::Trash,
         _ => Role::Other,
@@ -730,7 +736,10 @@ mod tests {
             "{tag} NO Invalid credentials\r\n",
         ]);
         let result = Imap::xoauth2(stream, "ann@example.com", &Secret::new("old")).await;
-        assert!(matches!(result, Err(Error::AuthRejected(_))));
+        let Err(Error::AuthRejected(why)) = result else {
+            panic!("it was refused");
+        };
+        assert_eq!(why, "Invalid credentials");
         assert_eq!(
             task.await.unwrap()[2],
             "",

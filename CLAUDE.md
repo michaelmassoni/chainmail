@@ -6,6 +6,7 @@ behaviour, and `docs/development.md` for commands.
 
 - **Scope:** email only. No calendar, address book, chat, RSS, filters, PGP or telemetry.
 - **`core/` owns all mail logic** and never imports GTK. `desktop/` only draws and calls it.
+  `android/` does the same through `ffi/`.
 - **Secrets** live in the keyring, wrapped in `Secret`. Never log them, or any mail content.
 - **Never commit** real mail, real addresses or Google client files. Fixtures are invented.
 - **Never lose or double-send mail:** no permanent deletes, no automatic retry after a message

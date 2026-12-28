@@ -8,6 +8,13 @@ selecting several messages, marking spam, choosing how far back to download.
 ## Next: everyday use
 - Fix what comes up while using it instead of Thunderbird
 
+## Android
+- Test app: sign-in and background mail (being tried on a real phone)
+- Reading: list, conversations, HTML mail, attachments
+- Archive, delete, move, spam, with swipes and Undo
+- Writing, drafts, sharing into Satchel. Sending must also retry once with a fresh Google token
+- Search, preferences
+
 ## Later, if publishing
 - Flatpak, Google verification
 - Try it with a screen reader. "Can't connect to a11y bus" in the terminal only means the desktop has

@@ -360,9 +360,10 @@ mod tests {
         let composer = this.composers.borrow().iter().next().cloned().unwrap();
         let to = this.list.get(1).unwrap().thread.from_name;
         assert!(composer.current().to.contains(&to), "{to}");
-        composer.window.destroy();
-        this.composers.borrow_mut().clear();
+        composer.window.close();
         wait(100);
+        assert!(this.composers.borrow().is_empty());
+        assert!(this.store.unsent().unwrap().is_empty());
 
         popup(1);
         press("delete");

@@ -4,3 +4,10 @@ client_secret*.json
 google-client.json
 *.eml
 !**/fixtures/*.eml
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.p12

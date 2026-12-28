@@ -60,11 +60,11 @@ where
             let ready = async {
                 let mailer = (self.connect)().await?;
                 smtp::check(&mailer).await?;
-                Ok(mailer)
+                Ok::<_, Error>(mailer)
             };
             let mailer = match ready.await {
                 Ok(mailer) => mailer,
-                Err(e @ (Error::SignInExpired | Error::AuthRejected(_) | Error::Keyring(_))) => {
+                Err(e) if e.is_sign_in() => {
                     // Repeating a wrong password can lock an account, so wait to be asked.
                     self.stopped(&next, "failed", &e.to_string())?;
                     continue;

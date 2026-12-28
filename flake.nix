@@ -35,12 +35,43 @@
         };
       };
 
-      devShells.${system}.default = pkgs.mkShell {
+      # The Android app (android/). See docs/development.md.
+      devShells.${system} = {
+      android =
+        let
+          apkgs = import nixpkgs {
+            inherit system;
+            config = { allowUnfree = true; android_sdk.accept_license = true; };
+          };
+          buildTools = "37.0.0";
+          sdk = (apkgs.androidenv.composeAndroidPackages {
+            platformVersions = [ "37.2" ];
+            buildToolsVersions = [ buildTools ];
+            includeNDK = true;
+            includeEmulator = false;
+            includeSystemImages = false;
+          }).androidsdk;
+          home = "${sdk}/libexec/android-sdk";
+        in
+        pkgs.mkShell {
+          nativeBuildInputs = with pkgs; [ rustup cargo-ndk jdk21 gradle_9 sdk ];
+          ANDROID_HOME = home;
+          ANDROID_SDK_ROOT = home;
+          JAVA_HOME = pkgs.jdk21.home;
+          # Gradle's own aapt2 is linked for other distros; use the SDK's.
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${home}/build-tools/${buildTools}/aapt2";
+          shellHook = ''
+            export ANDROID_NDK_HOME=$(echo ${home}/ndk/*)
+          '';
+        };
+
+      default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [ pkg-config cargo rustc clippy rustfmt wrapGAppsHook4 dovecot weston ];
         buildInputs = libs;
         shellHook = ''
           export XDG_DATA_DIRS=${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}:$XDG_DATA_DIRS
         '';
+      };
       };
     };
 }

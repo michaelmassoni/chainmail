@@ -326,6 +326,7 @@ pub struct Arrival {
     pub from_name: String,
     pub subject: String,
     pub preview: String,
+    pub date: i64,
 }
 
 /// One message in an open conversation.
@@ -834,7 +835,7 @@ impl Store {
         Ok(self
             .db
             .prepare(
-                "SELECT m.account, m.thread, m.from_name, m.subject, m.preview
+                "SELECT m.account, m.thread, m.from_name, m.subject, m.preview, m.date
                  FROM shown l JOIN messages m ON m.id = l.message
                  WHERE l.folder = ?1 AND l.uid >= ?2 AND NOT m.seen ORDER BY m.date DESC",
             )?
@@ -845,6 +846,7 @@ impl Store {
                     from_name: r.get(2)?,
                     subject: r.get(3)?,
                     preview: r.get(4)?,
+                    date: r.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

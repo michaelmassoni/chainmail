@@ -312,6 +312,17 @@ impl Engine {
         }
     }
 
+    /// The same, unasked. Leaves out accounts that are waiting for the user to sign in, because
+    /// repeating a wrong password can lock an account.
+    pub fn check(&self, waiting: &[String]) {
+        for (id, worker) in &self.workers {
+            if !waiting.contains(id) {
+                let _ = worker.commands.send(Command::Refresh);
+                let _ = worker.send.send(());
+            }
+        }
+    }
+
     /// Syncs a folder now, and keeps it fresh from then on.
     pub fn open_folder(&self, account: &str, folder: i64) {
         self.send(account, Command::Open(folder));
@@ -352,31 +363,53 @@ pub async fn check_password(account: &Account, password: &Secret) -> Result<()> 
     smtp::check(&smtp::password(smtp, username, password)?).await
 }
 
-async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
-    let secret = keyring::load(&account.id(), secret_kind(account))
+async fn saved_secret(account: &Account) -> Result<Secret> {
+    keyring::load(&account.id(), secret_kind(account))
         .await?
-        .ok_or(Error::SignInExpired)?;
+        .ok_or(Error::SignInExpired)
+}
+
+async fn google_token(
+    account: &Account,
+    paths: &Paths,
+    rejected: Option<&Secret>,
+) -> Result<Secret> {
+    if let Some(token) = keyring::google_token(&account.address, rejected).await {
+        return token;
+    }
+    let secret = saved_secret(account).await?;
+    let client = paths.load_google_client()?.ok_or(Error::SignInExpired)?;
+    Ok(client.refresh(&secret).await?.token)
+}
+
+async fn connect(account: &Account, paths: &Paths) -> Result<Imap> {
     match &account.login {
         Login::Google => {
-            let client = paths.load_google_client()?.ok_or(Error::SignInExpired)?;
-            let access = client.refresh(&secret).await?;
-            Imap::gmail(&account.address, &access.token).await
+            let token = google_token(account, paths, None).await?;
+            match Imap::gmail(&account.address, &token).await {
+                // Android hands out saved tokens, which can have stopped working early.
+                Err(Error::AuthRejected(_)) if keyring::has_vault() => {
+                    let token = google_token(account, paths, Some(&token)).await?;
+                    Imap::gmail(&account.address, &token).await
+                }
+                done => done,
+            }
         }
-        Login::Password { username, imap, .. } => Imap::password(imap, username, &secret).await,
+        Login::Password { username, imap, .. } => {
+            Imap::password(imap, username, &saved_secret(account).await?).await
+        }
     }
 }
 
 async fn mailer(account: &Account, paths: &Paths) -> Result<Mailer> {
-    let secret = keyring::load(&account.id(), secret_kind(account))
-        .await?
-        .ok_or(Error::SignInExpired)?;
     match &account.login {
         Login::Google => {
-            let client = paths.load_google_client()?.ok_or(Error::SignInExpired)?;
-            let access = client.refresh(&secret).await?;
-            smtp::gmail(&account.address, &access.token)
+            let token = google_token(account, paths, None).await?;
+            smtp::gmail(&account.address, &token)
         }
-        Login::Password { username, smtp, .. } => smtp::password(smtp, username, &secret),
+        Login::Password { username, smtp, .. } => {
+            smtp::password(smtp, username, &saved_secret(account).await?)
+        }
     }
 }
 
