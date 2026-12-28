@@ -1,15 +1,19 @@
 mod actions;
 mod attachment;
+mod background;
 mod compose;
 mod desktop;
 mod list;
 mod preferences;
 mod reader;
+mod search;
 mod setup;
 mod sidebar;
 mod web;
 mod window;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use adw::prelude::*;
@@ -81,10 +85,35 @@ fn main() {
         app.set_accels_for_action("win.refresh", &["<Control>r", "F5"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
         app.set_accels_for_action("win.compose::", &["<Control>n"]);
+        app.set_accels_for_action("win.search", &["<Control>f"]);
+        app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
+        app.set_accels_for_action("app.quit", &["<Control>q"]);
+        let weak = app.downgrade();
+        let quit = move || {
+            let Some(app) = weak.upgrade() else { return };
+            match main_window(&app) {
+                Some(main) => drop(WidgetExt::activate_action(&main, "win.quit", None)),
+                None => app.quit(),
+            }
+        };
+        let action = gio::SimpleAction::new("quit", None);
+        let on_action = quit.clone();
+        action.connect_activate(move |_, _| on_action());
+        app.add_action(&action);
+        // Logging out: finish properly, so nothing is cut off half-way.
+        glib_unix::unix_signal_add_local(libc::SIGTERM, move || {
+            quit();
+            glib::ControlFlow::Continue
+        });
     });
     // `satchel mailto:…` starts a message, also when Satchel is already running.
-    app.connect_command_line(|app, line| {
+    // `satchel --background` starts without a window, for starting at login.
+    let quiet = Rc::new(Cell::new(false));
+    let hide = quiet.clone();
+    app.connect_command_line(move |app, line| {
+        hide.set(line.arguments().iter().any(|a| a == "--background"));
         app.activate();
+        hide.set(false);
         for argument in line.arguments().iter().skip(1) {
             let link = argument.to_string_lossy();
             if link.to_lowercase().starts_with("mailto:")
@@ -97,8 +126,10 @@ fn main() {
     });
     app.connect_activate(move |app| {
         if let Some(window) = main_window(app) {
-            window.present();
-        } else if let Err(e) = window::open(app, started) {
+            if !quiet.get() {
+                window.present();
+            }
+        } else if let Err(e) = window::open(app, started, !quiet.get()) {
             let dialog = adw::AlertDialog::new(Some("Satchel Can't Start"), Some(&e.to_string()));
             dialog.add_response("close", "Close");
             let window = adw::ApplicationWindow::builder().application(app).build();

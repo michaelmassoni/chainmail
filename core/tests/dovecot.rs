@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use satchel_core::accounts::{Account, Login, Paths, Security};
-use satchel_core::engine::Engine;
+use satchel_core::engine::{Engine, Event};
 use satchel_core::imap::{Imap, Place};
 use satchel_core::store::{Role, Store, Target, View};
 use satchel_core::sync::{self, Options};
@@ -265,6 +265,19 @@ async fn old_mail_waits_until_asked_for() {
     assert_eq!(subjects(&store), ["Message 4", "Message 5"]);
     let inbox = store.lock().unwrap().folders(ANN).unwrap()[0].clone();
     assert!(inbox.more);
+
+    // Searching the server brings in just what matches, and doesn't count as looked at.
+    let found = sync::search(&mut imap, &store, ANN, false, "body \"2", || ())
+        .await
+        .unwrap();
+    assert_eq!(found, 1);
+    assert_eq!(subjects(&store), ["Message 2", "Message 4", "Message 5"]);
+    let again = sync::search(&mut imap, &store, ANN, false, "body 2", || ()).await;
+    assert_eq!(again.unwrap(), 0);
+    let other = sync::search(&mut imap, &store, ANN, false, "caf\u{e9}", || ()).await;
+    assert_eq!(other.unwrap(), 0);
+    run(&mut imap, &store, 2).await;
+    assert_eq!(subjects(&store).len(), 3, "syncing leaves it alone");
     store.lock().unwrap().want_older(inbox.id, 10).unwrap();
     run(&mut imap, &store, 2).await;
     assert_eq!(subjects(&store).len(), 5);
@@ -510,7 +523,7 @@ fn the_engine_keeps_both_sides_in_step() {
         .block_on(phone.append("INBOX", &mail(1, None)))
         .unwrap();
     let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
-    let (mut engine, _events) = Engine::new(paths.clone()).unwrap();
+    let (mut engine, mut events) = Engine::new(paths.clone()).unwrap();
     let nowhere = satchel_core::accounts::Server {
         host: String::new(),
         port: 0,
@@ -557,6 +570,16 @@ fn the_engine_keeps_both_sides_in_step() {
         .block_on(phone.append("INBOX", &mail(2, None)))
         .unwrap();
     until("new mail", &mut || inbox().len() == 2);
+    let mut announced = Vec::new();
+    until("the announcement", &mut || {
+        while let Ok(event) = events.try_recv() {
+            if let Event::NewMail(new) = event {
+                announced.extend(new.into_iter().map(|m| m.subject));
+            }
+        }
+        !announced.is_empty()
+    });
+    assert_eq!(announced, ["Message 2"], "not what was already there");
 
     let thread = inbox()[0].thread.clone();
     store
@@ -731,7 +754,7 @@ fn messages_are_sent_once_and_copied_to_sent() {
             ..Draft::default()
         };
         let (id, _) = store.save_draft(None, ANN, &draft).unwrap();
-        let built = compose::build(&draft, "Ann", vec![], None).unwrap();
+        let built = compose::build(&draft, "Ann", vec![], None, None).unwrap();
         assert!(store.queue(id, &built).unwrap());
         store.release().unwrap();
         engine.refresh();

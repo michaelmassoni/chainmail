@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::Result;
 use crate::imap::{Imap, Stream, Summary};
 use crate::message;
-use crate::store::{FolderState, Incoming, Store};
+use crate::store::{FolderState, Incoming, Role, Store};
 
 pub const DAYS: i64 = 90;
 /// Always keep at least this many, however old, so quiet folders aren't empty.
@@ -43,6 +43,8 @@ pub async fn folders<S: Stream>(
 
 /// Syncs one folder. `changed` is called whenever there is something new to show.
 /// If the connection drops part-way, what has arrived is kept and the next sync carries on.
+///
+/// Returns the UID from which everything has arrived since the last sync, unless this is the first.
 pub async fn folder<S: Stream>(
     imap: &mut Imap<S>,
     store: &Mutex<Store>,
@@ -51,19 +53,11 @@ pub async fn folder<S: Stream>(
     name: &str,
     options: &Options,
     mut changed: impl FnMut(),
-) -> Result<()> {
-    let now = imap.open(name).await?;
-    let mut before = lock(store).state(folder)?;
-    if before.uid_validity.is_some() && before.uid_validity != now.uid_validity {
-        lock(store).reset_folder(folder)?;
-        before = FolderState::default();
-    }
-    if before.uid_validity.is_none() {
-        lock(store).set_uid_validity(folder, now.uid_validity)?;
-    }
+) -> Result<Option<u32>> {
+    let (before, now) = open(imap, store, folder, name).await?;
     // Without a modseq, flag changes can't be noticed this way.
     if now.modseq.is_some() && now == before {
-        return Ok(());
+        return Ok(None);
     }
 
     let all = imap.uid_search("ALL").await?;
@@ -87,19 +81,68 @@ pub async fn folder<S: Stream>(
     update_flags(imap, store, folder, &kept, before.modseq, now.modseq).await?;
 
     // Newest first, so the top of the list fills in straight away.
-    let mut new: Vec<u32> = wanted
+    let new: Vec<u32> = wanted
         .iter()
         .filter(|uid| !local.contains(uid) && on_server.contains(uid))
         .rev()
         .copied()
         .collect();
-    if options.gmail {
-        new = link_known(imap, store, account, folder, new).await?;
-    }
     changed();
+    download(
+        imap,
+        store,
+        account,
+        folder,
+        options.gmail,
+        new,
+        &mut changed,
+    )
+    .await?;
+
+    let mut store = lock(store);
+    let more = on_server.len() > store.uids(folder)?.len();
+    store.set_state(folder, now, more)?;
+    store.tidy(account)?;
+    Ok(before.uid_next)
+}
+
+/// Opens a folder on the server, noticing if it has been replaced by another of the same name.
+/// Returns its state at the last sync, and now.
+async fn open<S: Stream>(
+    imap: &mut Imap<S>,
+    store: &Mutex<Store>,
+    folder: i64,
+    name: &str,
+) -> Result<(FolderState, FolderState)> {
+    let now = imap.open(name).await?;
+    let mut before = lock(store).state(folder)?;
+    if before.uid_validity.is_some() && before.uid_validity != now.uid_validity {
+        lock(store).reset_folder(folder)?;
+        before = FolderState::default();
+    }
+    if before.uid_validity.is_none() {
+        lock(store).set_uid_validity(folder, now.uid_validity)?;
+    }
+    Ok((before, now))
+}
+
+/// Fetches messages into the store, in the order given.
+async fn download<S: Stream>(
+    imap: &mut Imap<S>,
+    store: &Mutex<Store>,
+    account: &str,
+    folder: i64,
+    gmail: bool,
+    mut new: Vec<u32>,
+    changed: &mut impl FnMut(),
+) -> Result<()> {
+    if gmail {
+        new = link_known(imap, store, account, folder, new).await?;
+        changed();
+    }
     for batch in new.chunks(25) {
         let mut problem = None;
-        imap.uid_fetch(&uid_set(batch), &items(options.gmail, true), |m| {
+        imap.uid_fetch(&uid_set(batch), &items(gmail, true), |m| {
             if problem.is_none() {
                 problem = save(store, account, folder, &m).err();
             }
@@ -110,12 +153,54 @@ pub async fn folder<S: Stream>(
         }
         changed();
     }
-
-    let mut store = lock(store);
-    let more = on_server.len() > store.uids(folder)?.len();
-    store.set_state(folder, now, more)?;
-    store.tidy(account)?;
     Ok(())
+}
+
+/// Has the server search everything but spam and trash, and downloads the newest matches that
+/// aren't here yet. Returns how many that was.
+pub async fn search<S: Stream>(
+    imap: &mut Imap<S>,
+    store: &Mutex<Store>,
+    account: &str,
+    gmail: bool,
+    text: &str,
+    mut changed: impl FnMut(),
+) -> Result<usize> {
+    const MOST: usize = 100;
+    let words = crate::store::words(text);
+    if words.is_empty() {
+        return Ok(0);
+    }
+    let mut query = String::new();
+    if !text.is_ascii() {
+        query.push_str("CHARSET UTF-8 ");
+    }
+    if gmail {
+        // Each word in quotes, so none of them acts as one of Gmail's operators.
+        let words: Vec<String> = words.iter().map(|w| format!("\\\"{w}\\\"")).collect();
+        query.push_str(&format!("X-GM-RAW \"{}\"", words.join(" ")));
+    } else {
+        let words: Vec<String> = words.iter().map(|w| format!("TEXT \"{w}\"")).collect();
+        query.push_str(&words.join(" "));
+    }
+    let mut folders = lock(store).folders(account)?;
+    folders.retain(|f| !matches!(f.role, Role::Junk | Role::Trash));
+    // Gmail's archive is All Mail, which has everything.
+    if gmail && let Some(all) = folders.iter().position(|f| f.role == Role::Archive) {
+        folders = vec![folders.swap_remove(all)];
+    }
+    let mut found = 0;
+    for folder in folders {
+        open(imap, store, folder.id, &folder.name).await?;
+        let local = lock(store).uids(folder.id)?;
+        let mut new = imap.uid_search(&query).await?;
+        new.retain(|uid| !local.contains(uid));
+        new.reverse();
+        new.truncate(MOST);
+        found += new.len();
+        download(imap, store, account, folder.id, gmail, new, &mut changed).await?;
+    }
+    Ok(found)
 }
 
 fn items(gmail: bool, body: bool) -> String {

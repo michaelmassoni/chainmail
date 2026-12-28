@@ -23,6 +23,9 @@ pub struct Draft {
     pub body: String,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
+    /// Set when the original goes along below the text, with its formatting. This is what
+    /// introduces it: who it was from, when, and so on.
+    pub forwarded: Option<String>,
 }
 
 impl Draft {
@@ -30,6 +33,7 @@ impl Draft {
     pub fn is_blank(&self, signature: &str) -> bool {
         let typed = [&self.to, &self.cc, &self.bcc, &self.subject];
         typed.iter().all(|t| t.trim().is_empty())
+            && self.forwarded.is_none()
             && [String::new(), signature_block(signature).trim().to_owned()]
                 .contains(&self.body.trim().to_owned())
     }
@@ -52,11 +56,12 @@ pub struct Built {
 }
 
 /// Builds the message. `message_id` is reused when sending the same thing again, so that mail
-/// servers can recognise a repeat.
+/// servers can recognise a repeat. `original` is the message to include if the draft forwards one.
 pub fn build(
     draft: &Draft,
     name: &str,
     files: Vec<File>,
+    original: Option<&[u8]>,
     message_id: Option<String>,
 ) -> Result<Built> {
     let from: Address = draft
@@ -110,23 +115,34 @@ pub fn build(
             .collect();
         builder = builder.references(ids.join(" "));
     }
-    let text = SinglePart::plain(draft.body.trim_end().to_owned() + "\n");
-    let message = if files.is_empty() {
-        builder.singlepart(text)
-    } else {
-        let mut parts = MultiPart::mixed().singlepart(text);
-        for file in files {
-            // Attached messages can't legally be encoded, which breaks long lines on the way.
-            let kind = Some(file.kind.as_str())
-                .filter(|k| !k.starts_with("message/") && !k.starts_with("multipart/"))
-                .and_then(|k| ContentType::parse(k).ok())
-                .unwrap_or_else(|| {
-                    ContentType::parse("application/octet-stream").expect("a valid type")
-                });
-            parts =
-                parts.singlepart(Attachment::new(one_line(&file.name, 200)).body(file.data, kind));
+    let note = draft.body.trim_end();
+    let plain = |text: String| SinglePart::plain(text + "\n");
+    let forwarded = draft.forwarded.as_ref().zip(original);
+    let rich = forwarded.and_then(|(intro, raw)| Some((intro, raw, message::original(raw)?)));
+    let message = if let Some((intro, raw, original)) = rich {
+        let text = format!("{note}\n\n{intro}\n\n{}", message::body(raw).text.trim());
+        let html = SinglePart::html(below(note, intro, &original.html));
+        let both = MultiPart::alternative().singlepart(plain(text));
+        let both = if original.images.is_empty() {
+            both.singlepart(html)
+        } else {
+            let mut related = MultiPart::related().singlepart(html);
+            for (id, image) in original.images {
+                let kind = content_type(&image.kind);
+                related = related.singlepart(Attachment::new_inline(id).body(image.data, kind));
+            }
+            both.multipart(related)
+        };
+        if files.is_empty() {
+            builder.multipart(both)
+        } else {
+            builder.multipart(attach(MultiPart::mixed().multipart(both), files))
         }
-        builder.multipart(parts)
+    } else if files.is_empty() {
+        builder.singlepart(plain(note.to_owned()))
+    } else {
+        let text = MultiPart::mixed().singlepart(plain(note.to_owned()));
+        builder.multipart(attach(text, files))
     };
     let message = message.map_err(|e| Error::Unsendable(e.to_string()))?;
     Ok(Built {
@@ -134,6 +150,99 @@ pub fn build(
         recipients: everyone,
         message_id,
     })
+}
+
+fn attach(mut parts: MultiPart, files: Vec<File>) -> MultiPart {
+    for file in files {
+        let kind = content_type(&file.kind);
+        parts = parts.singlepart(Attachment::new(one_line(&file.name, 200)).body(file.data, kind));
+    }
+    parts
+}
+
+fn content_type(kind: &str) -> ContentType {
+    // Attached messages can't legally be encoded, which breaks long lines on the way.
+    Some(kind)
+        .filter(|k| !k.starts_with("message/") && !k.starts_with("multipart/"))
+        .and_then(|k| ContentType::parse(k).ok())
+        .unwrap_or_else(|| ContentType::parse("application/octet-stream").expect("a valid type"))
+}
+
+/// Puts your text and the introduction at the top of the original's HTML.
+fn below(note: &str, intro: &str, html: &str) -> String {
+    let block = format!(
+        "<div style=\"font-family:sans-serif\">{}<br><br>{}</div><br>",
+        escape(note),
+        escape(intro)
+    );
+    let at = body_start(html);
+    format!("{}{block}{}", &html[..at], &html[at..])
+}
+
+fn escape(text: &str) -> String {
+    text.trim_start_matches(['\r', '\n'])
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace("  ", "&nbsp; ")
+        .replace('\n', "<br>\n")
+}
+
+/// Where a page's visible part begins: after `<body>`, or after the head if there's no such tag.
+fn body_start(html: &str) -> usize {
+    let lower = html.to_ascii_lowercase();
+    let (mut at, mut start) = (0, 0);
+    while let Some(open) = lower[at..].find('<').map(|n| at + n) {
+        let rest = &lower[open..];
+        let is = |tag: &str| {
+            rest.strip_prefix(tag)
+                .is_some_and(|r| r.starts_with(|c: char| c == '>' || c.is_whitespace()))
+        };
+        // Tags in comments, styles and so on aren't real.
+        let skip = |until: &str| {
+            rest.find(until)
+                .map_or(lower.len(), |n| open + n + until.len())
+        };
+        if rest.starts_with("<!--") {
+            at = skip("-->");
+            continue;
+        }
+        if let Some(end) = [
+            ("<style", "</style>"),
+            ("<script", "</script>"),
+            ("<title", "</title>"),
+        ]
+        .iter()
+        .find_map(|(tag, end)| is(tag).then(|| skip(end)))
+        {
+            at = end;
+            continue;
+        }
+        let mut quote = None;
+        let end = rest.char_indices().find(|(_, c)| match quote {
+            Some(q) => {
+                if *c == q {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if matches!(c, '"' | '\'') {
+                    quote = Some(*c);
+                }
+                *c == '>'
+            }
+        });
+        let Some((end, _)) = end else { break };
+        at = open + end + 1;
+        if is("<body") {
+            return at;
+        }
+        if is("<html") || is("</head") || rest.starts_with("<!doctype") {
+            start = at;
+        }
+    }
+    start
 }
 
 fn random_id() -> String {
@@ -364,28 +473,37 @@ pub fn reply(account: &Account, raw: &[u8], everyone: bool, when: &str) -> Draft
         in_reply_to: meta.message_id,
         references,
         bcc: String::new(),
+        forwarded: None,
     }
 }
 
-/// Starts a forward. The original's attachments come from [`attachments_of`].
+/// Starts a forward. The original's attachments come from [`attachments_of`]. If it has formatting,
+/// `forwarded` is set and the original itself is to be passed to [`build`]; otherwise its text is
+/// part of the body.
 pub fn forward(account: &Account, raw: &[u8], when: &str) -> Draft {
     let meta = message::meta(raw);
     let to = MessageParser::default()
         .parse(raw)
         .map(|m| join(&people(m.to())))
         .unwrap_or_default();
+    let intro = format!(
+        "---------- Forwarded message ----------\nFrom: {}\nDate: {when}\nSubject: {}\nTo: {to}",
+        person(&meta.from_name, &meta.from_address),
+        meta.subject,
+    );
+    let body = message::body(raw);
+    let signature = &account.settings.signature;
+    let (body, forwarded) = if body.html.is_some() {
+        (with_signature(signature, ""), Some(intro))
+    } else {
+        let quoted = format!("{intro}\n\n{}\n", body.text.trim());
+        (with_signature(signature, &quoted), None)
+    };
     Draft {
         from: sent_to(account, raw),
         subject: prefixed("Fwd:", &["fwd:", "fw:"], &meta.subject),
-        body: with_signature(
-            &account.settings.signature,
-            &format!(
-                "---------- Forwarded message ----------\nFrom: {}\nDate: {when}\nSubject: {}\nTo: {to}\n\n{}\n",
-                person(&meta.from_name, &meta.from_address),
-                meta.subject,
-                message::body(raw).text.trim()
-            ),
-        ),
+        body,
+        forwarded,
         ..Draft::default()
     }
 }
@@ -597,7 +715,7 @@ References: <1@example.com>\r\n\r\nHello\r\n> earlier\r\n";
             kind: "application/pdf".into(),
             data: vec![0, 255, 10, 13],
         };
-        let built = build(&draft, "Ann", vec![file.clone()], None).unwrap();
+        let built = build(&draft, "Ann", vec![file.clone()], None, None).unwrap();
         let text = String::from_utf8(built.raw.clone()).unwrap();
         assert!(text.is_ascii());
         assert!(!text.contains("secret@example.com"), "Bcc stays secret");
@@ -618,16 +736,74 @@ References: <1@example.com>\r\n\r\nHello\r\n> earlier\r\n";
     }
 
     #[test]
+    fn forwards_keep_formatting_and_pictures() {
+        let raw = "From: Shop <shop@example.com>\r\nTo: ann@example.org\r\nSubject: Sale\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\n\
+Content-Type: text/html; charset=utf-8\r\n\r\n<html><head><style>p>b{color:red}</style></head>\
+<BODY title=\"a>b\"><p><b>Half price</b> \u{2013} caf\u{e9}</p><img src=\"cid:logo@x\"></BODY></html>\r\n--b\r\n\
+Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n--b--\r\n";
+        let mut draft = forward(&account(false), raw.as_bytes(), "Monday");
+        assert_eq!(draft.body, "\n\n-- \nAnn E.");
+        assert!(!draft.is_blank("Ann E."));
+        draft.to = "bob@example.com".into();
+        draft.body = "Look <here> & now\nBye".into();
+        let file = File {
+            name: "a.txt".into(),
+            kind: "text/plain".into(),
+            data: b"hello".to_vec(),
+        };
+        let send = |draft: &Draft, files| {
+            build(draft, "", files, Some(raw.as_bytes()), None)
+                .unwrap()
+                .raw
+        };
+        for files in [vec![], vec![file]] {
+            let sent = send(&draft, files.clone());
+            let shown = message::body(&sent);
+            let html = shown.html.unwrap();
+            assert!(html.contains(
+                "<BODY title=\"a>b\"><div style=\"font-family:sans-serif\">Look &lt;here&gt; &amp; now<br>"
+            ));
+            assert!(html.contains("From: Shop &lt;shop@example.com&gt;<br>"));
+            assert!(html.contains("<b>Half price</b> \u{2013} caf\u{e9}"));
+            assert!(html.contains("data:image/png;base64,AAEC"), "{html}");
+            assert!(html.contains("p>b{color:red}"));
+            assert!(shown.text.starts_with("Look <here> & now"));
+            assert!(shown.text.contains("Half price"));
+            assert_eq!(attachments_of(&sent), files, "the picture isn't one");
+        }
+        // Left out, only your own text goes.
+        draft.forwarded = None;
+        let sent = send(&draft, vec![]);
+        assert!(message::body(&sent).html.is_none());
+        assert!(!String::from_utf8(sent).unwrap().contains("Half"));
+
+        // Without formatting, the text can be edited like the rest.
+        let d = forward(&account(false), MAIL.as_bytes(), "Monday");
+        assert!(d.forwarded.is_none() && d.body.contains("Subject: Boots"));
+    }
+
+    #[test]
+    fn finds_where_a_page_begins() {
+        let split = |html: &str| html[body_start(html)..].to_owned();
+        assert_eq!(split("<!--[if x]><body><![endif]--><body>x"), "x");
+        assert_eq!(split("<!DOCTYPE html><html lang=en><p>x"), "<p>x");
+        assert_eq!(split("<head><title><body></title></head>x"), "x");
+        assert_eq!(split("caf\u{e9} <b>x</b>"), "caf\u{e9} <b>x</b>");
+        assert_eq!(split("<bodyguard>x <"), "<bodyguard>x <");
+    }
+
+    #[test]
     fn says_which_address_is_wrong() {
         let mut draft = Draft {
             from: "ann@example.org".into(),
             to: "bob@example.com, Carol".into(),
             ..Draft::default()
         };
-        let error = build(&draft, "", vec![], None).unwrap_err();
+        let error = build(&draft, "", vec![], None, None).unwrap_err();
         assert!(matches!(error, Error::BadAddress(a) if a == "Carol"));
         draft.to = " , ".into();
-        let error = build(&draft, "", vec![], None).unwrap_err();
+        let error = build(&draft, "", vec![], None, None).unwrap_err();
         assert!(matches!(error, Error::NoRecipients));
     }
 

@@ -4,6 +4,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart};
 
+use crate::compose::File;
+
 /// What the list and threading need, worked out once when a message arrives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
@@ -73,6 +75,76 @@ pub(crate) fn usable(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('@') && !id.ends_with('@')
 }
 
+fn html_of(m: &Message<'_>) -> Option<String> {
+    m.html_body()
+        .any(|p| p.is_content_type("text", "html"))
+        .then(|| m.html_bodies().collect::<Vec<_>>().join("<hr>"))
+}
+
+/// A message's HTML as the sender wrote it, for forwarding, with the pictures it refers to.
+pub(crate) struct Original {
+    pub html: String,
+    /// Each with its `Content-ID`.
+    pub images: Vec<(String, File)>,
+}
+
+pub(crate) fn original(raw: &[u8]) -> Option<Original> {
+    let m = MessageParser::default().parse(raw)?;
+    let html = html_of(&m)?;
+    let images = m
+        .parts()
+        .filter_map(|p| Some((bare(p.content_id()?).to_owned(), p)))
+        .filter(|(id, _)| {
+            !id.is_empty() && !id.contains(|c: char| c.is_whitespace() || "<>".contains(c))
+        })
+        .filter(|(id, _)| html.contains(&format!("cid:{id}")))
+        .map(|(id, p)| {
+            let file = File {
+                name: file_name(&p),
+                kind: kind(&p),
+                data: p.decoded().into_owned(),
+            };
+            (id, file)
+        })
+        .collect();
+    Some(Original { html, images })
+}
+
+/// The words to search for a message by: its subject, who it's from and to, and its text along
+/// with the names of attachments.
+pub(crate) fn searchable(raw: &[u8]) -> (String, String, String) {
+    const LIMIT: usize = 200_000;
+    let Some(m) = MessageParser::default().parse(raw) else {
+        return Default::default();
+    };
+    let mut people = String::new();
+    for list in [m.from(), m.to(), m.cc()].into_iter().flatten() {
+        for person in list.mailboxes() {
+            for part in [person.name(), person.address()].into_iter().flatten() {
+                people.push_str(part);
+                people.push(' ');
+            }
+        }
+    }
+    let mut text = String::new();
+    for part in m.text_bodies() {
+        text.extend(part.chars().take(LIMIT));
+        text.push('\n');
+    }
+    for part in attachment_parts(&m) {
+        text.push_str(&file_name(&part));
+        text.push('\n');
+    }
+    (m.subject().unwrap_or_default().to_owned(), people, text)
+}
+
+fn kind(part: &MessagePart<'_>) -> String {
+    part.content_type().map_or_else(
+        || "application/octet-stream".into(),
+        |c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream")),
+    )
+}
+
 pub fn body(raw: &[u8]) -> Body {
     let Some(m) = MessageParser::default().parse(raw) else {
         return Body {
@@ -80,11 +152,7 @@ pub fn body(raw: &[u8]) -> Body {
             ..Body::default()
         };
     };
-    let has_html = m.html_body().any(|p| p.is_content_type("text", "html"));
-    let html = has_html.then(|| {
-        let html: String = m.html_bodies().collect::<Vec<_>>().join("<hr>");
-        embed_images(&m, html)
-    });
+    let html = html_of(&m).map(|html| embed_images(&m, html));
     Body {
         text: m.text_bodies().collect::<Vec<_>>().join("\n\n"),
         html,
@@ -94,10 +162,7 @@ pub fn body(raw: &[u8]) -> Body {
             .map(|(index, part)| Attachment {
                 index,
                 name: file_name(part),
-                kind: part.content_type().map_or_else(
-                    || "application/octet-stream".into(),
-                    |c| format!("{}/{}", c.ctype(), c.subtype().unwrap_or("octet-stream")),
-                ),
+                kind: kind(part),
                 size: part.decoded_len(),
             })
             .collect(),

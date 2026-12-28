@@ -68,3 +68,16 @@
   once there are two accounts, since with one they'd only repeat its folders.
 - **Reply address:** To and Cc decide first. What the mail server noted (`Delivered-To` and others)
   only matters for blind copies, because with a catch-all it can name the mailbox instead.
+- **Forwarding** keeps the original's formatting and embedded pictures below your plain-text note.
+  The original can be left out but not edited. Its remote images stay blocked here, but the
+  recipient's app may load them.
+- **Search** looks through the mail on this computer as you type, in every account. Search Server
+  asks the servers for older mail, only when clicked. Neither covers Spam or Trash.
+- **Actions on a search result** apply to the folder it's in, not the one shown before searching.
+- **Notifications** are only for mail that arrives after the first sync. The sender chooses their
+  name and subject, so markup in them is made harmless: a desktop could otherwise load a picture
+  from the web and tell the sender their mail had arrived.
+- **Start at login** writes an autostart entry with Satchel's full path, corrected at each start.
+- **Quit** (menu or Ctrl+Q) ends Satchel; logging out does the same, finishing changes first.
+- **Font DPI** is set to the standard 96 where the desktop gives none. Otherwise WebKit gives every
+  web view but the first a zoom of NaN, and it looks blank.

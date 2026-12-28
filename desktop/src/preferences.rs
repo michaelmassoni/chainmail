@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 use satchel_core::accounts::{Account, Login, Settings};
 
+use crate::background;
 use crate::setup;
 use crate::sidebar::{COMBINED, icon};
 use crate::window::App;
@@ -55,6 +56,8 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
     }
     page.add(&folders);
 
+    page.add(&running(app));
+
     let images = adw::PreferencesGroup::builder()
         .title("Remote Images")
         .description(
@@ -94,6 +97,53 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
     }
     page.add(&images);
     page
+}
+
+fn running(app: &Rc<App>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("New Mail").build();
+    let switch = |title: &str, subtitle: &str, on: bool| {
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(on)
+            .build();
+        group.add(&row);
+        row
+    };
+    let (background, notify) = {
+        let p = app.preferences.borrow();
+        (p.background, p.notifications)
+    };
+    let app_ = app.clone();
+    switch("Notifications", "", notify).connect_active_notify(move |row| {
+        let on = row.is_active();
+        app_.change_preferences(|p| p.notifications = on);
+    });
+    let app_ = app.clone();
+    switch(
+        "Keep Running When Closed",
+        "Mail keeps arriving after you close the window. Quit is in the menu.",
+        background,
+    )
+    .connect_active_notify(move |row| {
+        let on = row.is_active();
+        app_.change_preferences(|p| p.background = on);
+    });
+    let app = app.clone();
+    switch(
+        "Start at Login",
+        "Without opening the window",
+        background::starts_at_login(),
+    )
+    .connect_active_notify(move |row| {
+        if row.is_active() != background::starts_at_login()
+            && let Err(e) = background::start_at_login(row.is_active())
+        {
+            app.alert("Couldn't Change This", &e.to_string());
+            row.set_active(background::starts_at_login());
+        }
+    });
+    group
 }
 
 type Edit = Box<dyn Fn() -> Settings>;

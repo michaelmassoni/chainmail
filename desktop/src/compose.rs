@@ -10,6 +10,7 @@ use satchel_core::accounts::Account;
 use satchel_core::compose::{self, Draft, File};
 use satchel_core::store::Store;
 
+use crate::web::Web;
 use crate::window::App;
 
 /// Most servers stop at 25 MB, and attachments grow by a third on the way.
@@ -30,6 +31,9 @@ pub struct Composer {
     subject: gtk::Entry,
     pub body: gtk::TextView,
     files: adw::WrapBox,
+    /// The message being forwarded, below the text.
+    original: gtk::Box,
+    preview: Web,
     /// The parts of the draft that aren't shown, such as what it replies to.
     draft: RefCell<Draft>,
     save_due: Cell<bool>,
@@ -38,11 +42,21 @@ pub struct Composer {
 }
 
 impl App {
-    /// Starts a message. `files` are copied in, for forwarding.
-    pub fn compose(self: &Rc<Self>, draft: Draft, account: &Account, files: &[File]) {
+    /// Starts a message. For forwarding, `files` are copied in, and `original` goes along below
+    /// the text.
+    pub fn compose(
+        self: &Rc<Self>,
+        draft: Draft,
+        account: &Account,
+        files: &[File],
+        original: Option<&[u8]>,
+    ) {
         let composer = Composer::new(self, draft, account, None);
         for file in files {
             composer.attach(file);
+        }
+        if let Some(raw) = original {
+            composer.include(raw);
         }
         composer.window.present();
     }
@@ -62,7 +76,7 @@ impl App {
     /// Starts a message from a `mailto:` link, or a blank one from an empty string.
     pub fn compose_link(self: &Rc<Self>, link: &str) {
         match self.default_account() {
-            Some(account) => self.compose(compose::mailto(&account, link), &account, &[]),
+            Some(account) => self.compose(compose::mailto(&account, link), &account, &[], None),
             None => crate::setup::open(self, None),
         }
     }
@@ -176,6 +190,36 @@ impl Composer {
                 .build(),
         );
 
+        let original = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+        let about = gtk::Box::builder()
+            .margin_start(18)
+            .margin_end(10)
+            .css_classes(["field"])
+            .build();
+        about.append(
+            &gtk::Label::builder()
+                .label("Forwarded message")
+                .hexpand(true)
+                .xalign(0.0)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        about.append(
+            &gtk::Button::builder()
+                .label("Leave Out")
+                .valign(gtk::Align::Center)
+                .action_name("compose.leave-out")
+                .build(),
+        );
+        let preview = Web::new();
+        original.append(&line());
+        original.append(&about);
+        original.append(&preview.widget);
+        content.append(&original);
+
         let header = adw::HeaderBar::new();
         let attach = gtk::Button::builder()
             .icon_name("satchel-attachment-symbolic")
@@ -238,6 +282,8 @@ impl Composer {
             subject,
             body,
             files,
+            original,
+            preview,
             draft: RefCell::new(draft),
             save_due: Cell::default(),
             finished: Cell::default(),
@@ -245,6 +291,7 @@ impl Composer {
         this.fill_senders(account);
         this.connect();
         this.show_files();
+        this.show_original();
         this.show_title();
         if this.to.text().is_empty() {
             this.to.grab_focus();
@@ -270,6 +317,7 @@ impl Composer {
         action("send", Self::send);
         action("attach", Self::choose_files);
         action("discard", Self::discard);
+        action("leave-out", Self::leave_out);
         self.window.insert_action_group("compose", Some(&actions));
         let shortcuts = gtk::ShortcutController::new();
         // Before the text box, which would otherwise insert a line.
@@ -625,7 +673,14 @@ impl Composer {
             // Unchanged since an earlier try, it keeps its ID.
             let message_id = store.outgoing(id)?.and_then(|m| m.message_id);
             let name = self.sender().0.settings.name;
-            let built = compose::build(&self.current(), &name, store.files(id)?, message_id)?;
+            let original = store.original(id)?;
+            let built = compose::build(
+                &self.current(),
+                &name,
+                store.files(id)?,
+                original.as_deref(),
+                message_id,
+            )?;
             Ok::<_, satchel_core::Error>((id, store.queue(id, &built)?))
         };
         match work() {
@@ -689,6 +744,40 @@ impl Composer {
             self.alert(&format!("Couldn't Attach {}", file.name), &e.to_string());
         }
         self.show_files();
+    }
+
+    fn include(&self, raw: &[u8]) {
+        let kept = self
+            .save()
+            .and_then(|id| self.app.store.set_original(id, Some(raw)));
+        if let Err(e) = kept {
+            self.draft.borrow_mut().forwarded = None;
+            self.alert("Couldn't Include the Message", &e.to_string());
+        }
+        self.show_original();
+    }
+
+    fn leave_out(self: &Rc<Self>) {
+        self.draft.borrow_mut().forwarded = None;
+        let done = self
+            .save()
+            .and_then(|id| self.app.store.set_original(id, None));
+        if let Err(e) = done {
+            self.alert("Couldn't Save the Draft", &e.to_string());
+        }
+        self.show_original();
+    }
+
+    fn show_original(&self) {
+        let included = self.draft.borrow().forwarded.is_some();
+        let raw = self.id.get().filter(|_| included);
+        let raw = raw.and_then(|id| self.app.store.original(id).ok().flatten());
+        let html = raw.and_then(|raw| satchel_core::message::body(&raw).html);
+        self.original.set_visible(html.is_some());
+        match html {
+            Some(html) => self.preview.show(&html, false),
+            None => self.preview.clear(),
+        }
     }
 
     fn show_files(self: &Rc<Self>) {
@@ -940,7 +1029,7 @@ mod tests {
             .flags(gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
-        let this = crate::window::open(&app, std::time::Instant::now()).unwrap();
+        let this = crate::window::open(&app, std::time::Instant::now(), true).unwrap();
         wait(300);
         let composer = || {
             let list = this.composers.borrow();
@@ -1022,6 +1111,29 @@ mod tests {
         assert!(c.current().in_reply_to.is_some());
         assert_eq!(c.body.buffer().cursor_position(), 0);
         c.close();
+
+        // A forward takes the original along, unless it's left out.
+        let html = (0..this.list.len())
+            .find(|n| this.list.get(*n).unwrap().thread.subject == "Your order is on its way")
+            .unwrap();
+        this.list.selection.set_selected(html);
+        wait(200);
+        this.answer(Answer::Forward);
+        let c = composer();
+        let id = c.id.get().unwrap();
+        assert!(c.original.is_visible());
+        c.to.set_text("bob@example.com");
+        c.window.close();
+        this.edit(id);
+        let c = composer();
+        assert!(c.original.is_visible(), "still there in a saved draft");
+        press(&c, "compose.leave-out");
+        assert!(!c.original.is_visible());
+        assert!(this.store.original(id).unwrap().is_none());
+        c.close();
+        this.store.discard(id).unwrap();
+        this.list.selection.set_selected(0);
+        wait(200);
         // The tests share their mail, and another starts from an unread message.
         WidgetExt::activate_action(&this.window, "win.mark-unread", None).unwrap();
         drop(c);

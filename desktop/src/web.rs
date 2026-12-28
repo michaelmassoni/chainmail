@@ -76,6 +76,13 @@ impl Web {
 }
 
 fn view(network: bool, hint: &gtk::Label) -> WebView {
+    // Where the desktop gives no DPI, WebKit works out a zoom of NaN for every view but the first,
+    // which then looks blank.
+    if let Some(settings) = gtk::Settings::default()
+        && settings.gtk_xft_dpi() <= 0
+    {
+        settings.set_gtk_xft_dpi(96 * 1024);
+    }
     let session = NetworkSession::new_ephemeral();
     if !network {
         // The empty list matters: by default, local addresses skip the proxy.
@@ -224,6 +231,23 @@ mod tests {
         seen.sort();
         seen.dedup();
         seen
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_second_view_isnt_blank() {
+        let webs = [Web::new(), Web::new()];
+        let windows = webs.each_ref().map(|web| {
+            let window = gtk::Window::builder().child(&web.widget).build();
+            window.present();
+            web.show("text", false);
+            spin(Duration::from_millis(500));
+            window
+        });
+        for web in &webs {
+            assert_eq!(web.offline.get().unwrap().zoom_level(), 1.0);
+        }
+        windows.iter().for_each(|w| w.destroy());
     }
 
     /// See docs/development.md for running this off-screen.

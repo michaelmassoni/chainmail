@@ -47,7 +47,19 @@ impl App {
 
     /// Turns off what makes no sense in the folder being shown (`None` if it isn't one folder).
     pub fn allow_actions(&self, folder: Option<&Folder>) {
-        let role = match (self.view.get(), folder) {
+        let view = match self.open.borrow().as_ref() {
+            Some((account, thread)) => self.view_for(account, thread),
+            None => self.view.get(),
+        };
+        let found = self.search.text().is_some().then(|| {
+            let folders = self.folders().into_iter().flat_map(|(_, f)| f);
+            folders.into_iter().find(|f| view.includes(f))
+        });
+        let folder = match &found {
+            Some(found) => found.as_ref(),
+            None => folder,
+        };
+        let role = match (view, folder) {
             (View::All(role), _) => role,
             (_, Some(folder)) => folder.role,
             _ => Role::Other,
@@ -67,9 +79,10 @@ impl App {
         }
     }
 
-    pub fn mark_read(self: &Rc<Self>, account: &str, thread: &str) {
+    pub fn mark_read(self: &Rc<Self>, account: &str, thread: &str, view: View) {
+        self.dismiss_notification(account, thread);
         // Not worth interrupting anyone for: it simply stays unread.
-        if let Ok(true) = self.store.set_seen(account, thread, self.view.get(), true) {
+        if let Ok(true) = self.store.set_seen(account, thread, view, true) {
             self.refresh_soon();
             self.engine.borrow().refresh();
         }
@@ -81,7 +94,7 @@ impl App {
         };
         match self
             .store
-            .set_seen(&account, &thread, self.view.get(), false)
+            .set_seen(&account, &thread, self.view_for(&account, &thread), false)
         {
             Ok(_) => {
                 self.close_message();
@@ -123,7 +136,7 @@ impl App {
         };
         match self
             .store
-            .move_thread(account, thread, self.view.get(), target)
+            .move_thread(account, thread, self.view_for(account, thread), target)
         {
             Ok(true) => {}
             Ok(false) => return,
@@ -202,6 +215,21 @@ impl App {
         self.engine.borrow().refresh();
     }
 
+    /// Ends Satchel, whether or not it's set to keep running.
+    pub fn quit(self: &Rc<Self>) {
+        self.quitting.set(true);
+        if self.finish_before_closing() == glib::Propagation::Proceed {
+            self.window.destroy();
+        } else if self.window.is_visible() {
+            self.quitting.set(false); // a draft couldn't be saved
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stay(&self, on: bool) {
+        self.stays.set(on);
+    }
+
     /// Gives the last changes a moment to reach the server. Anything left is sent next time.
     fn finish_before_closing(self: &Rc<Self>) -> glib::Propagation {
         self.settle();
@@ -211,6 +239,10 @@ impl App {
             if composer.window.is_visible() {
                 return glib::Propagation::Stop; // it couldn't, and says why
             }
+        }
+        if self.stays.get() && !self.quitting.get() && self.preferences.borrow().background {
+            self.window.set_visible(false);
+            return glib::Propagation::Stop;
         }
         if self.demo || self.store.waiting().unwrap_or(0) == 0 {
             return glib::Propagation::Proceed;
@@ -247,7 +279,10 @@ impl App {
         let mut folders = account
             .and_then(|a| self.store.folders(&a).ok())
             .unwrap_or_default();
-        let current = self.view.get();
+        let current = match self.open.borrow().as_ref() {
+            Some((account, thread)) => self.view_for(account, thread),
+            None => self.view.get(),
+        };
         folders.retain(|f| !current.includes(f) && !matches!(f.role, Role::Drafts | Role::Sent));
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -513,12 +548,13 @@ impl App {
         match kind {
             Answer::Forward => {
                 let draft = compose::forward(&account, &raw, &when);
-                self.compose(draft, &account, &compose::attachments_of(&raw));
+                let original = draft.forwarded.is_some().then_some(&raw[..]);
+                self.compose(draft, &account, &compose::attachments_of(&raw), original);
             }
             Answer::Reply | Answer::ReplyAll => {
                 let everyone = kind == Answer::ReplyAll;
                 let draft = compose::reply(&account, &raw, everyone, &when);
-                self.compose(draft, &account, &[]);
+                self.compose(draft, &account, &[], None);
             }
         }
     }
@@ -640,7 +676,7 @@ mod tests {
             .flags(gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
-        let this = crate::window::open(&app, Instant::now()).unwrap();
+        let this = crate::window::open(&app, Instant::now(), true).unwrap();
         wait(300);
         let total = this.list.len();
         let press = |name: &str| WidgetExt::activate_action(&this.window, name, None).unwrap();

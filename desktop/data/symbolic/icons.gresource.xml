@@ -13,5 +13,6 @@
     <file>satchel-sidebar-symbolic.svg</file>
     <file>satchel-trash-symbolic.svg</file>
     <file>satchel-unread-symbolic.svg</file>
+    <file>satchel-search-symbolic.svg</file>
   </gresource>
 </gresources>

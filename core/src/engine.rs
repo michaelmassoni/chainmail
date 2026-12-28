@@ -15,7 +15,7 @@ use crate::imap::{Imap, Place, Stream};
 use crate::keyring::{self, Kind};
 use crate::outbox::Outbox;
 use crate::smtp::{self, Mailer};
-use crate::store::{Role, Store};
+use crate::store::{Arrival, Role, Store};
 use crate::{Error, Result, Secret, actions, sync};
 
 const CHECK_EVERY: Duration = Duration::from_secs(120);
@@ -34,6 +34,8 @@ pub enum Event {
     Sent(String),
     /// A message couldn't be sent, or might not have been. The store says which and why.
     NotSent(String),
+    /// Unread mail has just arrived in an inbox.
+    NewMail(Vec<Arrival>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +93,14 @@ impl Engine {
             events,
             workers: HashMap::new(),
         };
+        // Mail from before search existed. In small steps, so nothing else has to wait long.
+        let store = engine.store.clone();
+        engine.runtime.spawn(async move {
+            let step = || matches!(sync::lock(&store).index(20), Ok(true));
+            while step() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
         Ok((engine, receiver))
     }
 
@@ -235,6 +245,22 @@ impl Engine {
             }
             let _ = imap.logout().await;
             Ok(())
+        })
+    }
+
+    /// Searches an account on the server. What's found is downloaded, and how many is returned.
+    pub fn search(&self, account: &Account, text: String) -> JoinHandle<Result<usize>> {
+        let (account, paths) = (account.clone(), self.paths.clone());
+        let (store, events) = (self.store.clone(), self.events.clone());
+        self.runtime.spawn(async move {
+            let mut imap = connect(&account, &paths).await?;
+            let (id, gmail) = (account.id(), account.is_google());
+            let found = sync::search(&mut imap, &store, &id, gmail, &text, || {
+                let _ = events.send(Event::Changed(id.clone()));
+            })
+            .await?;
+            let _ = imap.logout().await;
+            Ok(found)
         })
     }
 
@@ -468,7 +494,7 @@ where
         for folder in folders {
             // A first download can take minutes, and your changes shouldn't wait for all of it.
             self.act(imap).await?;
-            sync::folder(
+            let since = sync::folder(
                 imap,
                 &self.store,
                 &self.id,
@@ -478,6 +504,14 @@ where
                 || self.changed(),
             )
             .await?;
+            if folder.role == Role::Inbox
+                && let Some(since) = since
+            {
+                let new = sync::lock(&self.store).arrived(folder.id, since)?;
+                if !new.is_empty() {
+                    let _ = self.events.send(Event::NewMail(new));
+                }
+            }
         }
         self.changed();
         Ok(())

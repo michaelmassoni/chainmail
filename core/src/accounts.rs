@@ -37,6 +37,9 @@ pub struct Preferences {
     pub combined_folders: Vec<Role>,
     /// Who may load remote images without asking: addresses, or `@domain`.
     pub images_from: Vec<String>,
+    /// Keep checking for mail after the window is closed.
+    pub background: bool,
+    pub notifications: bool,
 }
 
 impl Default for Preferences {
@@ -44,6 +47,8 @@ impl Default for Preferences {
         Self {
             combined_folders: vec![Role::Inbox, Role::Sent],
             images_from: Vec::new(),
+            background: true,
+            notifications: true,
         }
     }
 }

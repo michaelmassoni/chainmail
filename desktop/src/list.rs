@@ -271,6 +271,13 @@ impl List {
         }
     }
 
+    pub fn scroll_to(&self, position: u32) {
+        if position < self.len() {
+            self.view
+                .scroll_to(position, gtk::ListScrollFlags::NONE, None);
+        }
+    }
+
     pub fn select(&self, account: &str, thread: &str) {
         let position = (0..self.len()).find(|n| {
             self.get(*n)

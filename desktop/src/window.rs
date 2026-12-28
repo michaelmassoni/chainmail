@@ -14,10 +14,12 @@ use satchel_core::engine::{Engine, Event, Status};
 use satchel_core::store::{Folder, Outgoing, OutgoingState, Role, Store, Target, Thread, View};
 
 use crate::actions::Answer;
+use crate::background;
 use crate::compose::Composer;
 use crate::list::{Item, List};
 use crate::preferences::{self, Shared};
 use crate::reader::Reader;
+use crate::search::Search;
 use crate::setup;
 use crate::sidebar::{self, Choice, Sidebar};
 
@@ -28,6 +30,12 @@ pub struct App {
     pub preferences: Shared,
     /// Windows for writing that are open.
     pub composers: RefCell<Vec<Rc<Composer>>>,
+    /// Whether closing the window may leave Satchel running. Not for demo mail.
+    pub stays: Cell<bool>,
+    pub quitting: Cell<bool>,
+    /// Whether the desktop reads the text of notifications as markup.
+    pub notes_have_markup: Cell<bool>,
+    pub search: Search,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
     pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
@@ -54,7 +62,8 @@ pub struct App {
     pub reader: Rc<Reader>,
 }
 
-pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
+/// `present` is false when starting quietly at login.
+pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<Rc<App>> {
     let demo = std::env::var_os("SATCHEL_DATA");
     let paths = match &demo {
         Some(dir) => Paths::new(Path::new(dir).join("config"), Path::new(dir).join("data"))?,
@@ -83,7 +92,7 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
                     Choice::MoveFolder(id) => this.move_folder(id),
                     Choice::Drop(dragged, id) => {
                         // Dropped on the folder it's already in: nothing to do.
-                        if this.view.get() != View::Folder(id) {
+                        if this.view_for(&dragged.account, &dragged.thread) != View::Folder(id) {
                             this.move_thread(&dragged.account, &dragged.thread, Target::Folder(id));
                         }
                     }
@@ -104,6 +113,10 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
     this.connect();
     this.refresh();
     if !this.demo {
+        // In case Satchel has moved, for example because it's now installed.
+        if background::starts_at_login() {
+            let _ = background::start_at_login(true);
+        }
         for account in this.accounts.borrow().iter() {
             this.engine.borrow_mut().start(account.clone());
         }
@@ -122,11 +135,16 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
                     this.say("Message sent");
                     this.refresh_soon();
                 }
-                Event::NotSent(_) => {
+                Event::NewMail(new) => this.announce(&new),
+                Event::NotSent(account) => {
                     this.refresh_soon();
+                    this.warn("not-sent", "A Message May Not Have Been Sent", &account);
                     this.not_sent();
                 }
                 Event::Status(account, status) => {
+                    if status == Status::SignInNeeded {
+                        this.warn("sign-in", "Sign In Again to Get Mail", &account);
+                    }
                     this.status.borrow_mut().insert(account, status);
                     this.show_status();
                 }
@@ -138,7 +156,9 @@ pub fn open(app: &adw::Application, started: Instant) -> Result<Rc<App>> {
         this.window.set_default_size(width, height);
     }
     debug_run(&this, started);
-    this.window.present();
+    if present {
+        this.window.present();
+    }
     // The window keeps the app state alive, and lets go of it when it closes.
     let keep = RefCell::new(Some(this.clone()));
     this.window.connect_destroy(move |_| drop(keep.take()));
@@ -159,6 +179,10 @@ fn build(
     menu.append(Some("New Folder…"), Some("win.new-folder"));
     section.append(Some("Add Account…"), Some("win.add-account"));
     section.append(Some("Preferences"), Some("win.preferences"));
+    menu.append_section(None, &section);
+    let section = gio::Menu::new();
+    section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+    section.append(Some("Quit"), Some("app.quit"));
     menu.append_section(None, &section);
     let side_header = adw::HeaderBar::builder()
         .title_widget(&adw::WindowTitle::new("Satchel", ""))
@@ -201,10 +225,22 @@ fn build(
             .action_target(&"".to_variant())
             .build(),
     );
+    let search = Search::new();
+    let toggle = gtk::ToggleButton::builder()
+        .icon_name("satchel-search-symbolic")
+        .tooltip_text("Search (Ctrl+F)")
+        .build();
+    toggle
+        .bind_property("active", &search.bar, "search-mode-enabled")
+        .bidirectional()
+        .build();
+    header.pack_end(&toggle);
     header.pack_end(&spinner);
     let banner = adw::Banner::new("");
     let list_view = page(&header, &list_stack);
+    list_view.add_top_bar(&search.bar);
     list_view.add_top_bar(&banner);
+    list_view.add_bottom_bar(&search.server);
     let list_page = adw::NavigationPage::new(&list_view, "All Inboxes");
 
     let reader = Reader::new(store.clone(), preferences.clone());
@@ -255,6 +291,10 @@ fn build(
         preferences,
         composers: RefCell::default(),
         demo,
+        stays: Cell::new(!demo),
+        quitting: Cell::default(),
+        notes_have_markup: Cell::default(),
+        search,
         store,
         view: Cell::new(View::All(Role::Inbox)),
         status: RefCell::default(),
@@ -302,6 +342,9 @@ impl App {
         };
         action("refresh", |this| this.engine.borrow().refresh());
         action("add-account", |this| setup::open(this, None));
+        action("search", App::start_search);
+        action("shortcuts", App::show_shortcuts);
+        action("quit", App::quit);
         action("preferences", |this| preferences::open(this, false));
         action("reply", |this| this.answer(Answer::Reply));
         action("reply-all", |this| this.answer(Answer::ReplyAll));
@@ -331,6 +374,15 @@ impl App {
         action("mark-unread", App::mark_unread);
         action("new-folder", |this| this.new_folder(None, None));
         self.connect_actions();
+        self.connect_search();
+        self.connect_keys();
+        self.connect_notifications();
+        let weak = Rc::downgrade(self);
+        self.window.connect_show(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.quitting.set(false); // opened again before it had finished
+            }
+        });
 
         let weak = Rc::downgrade(self);
         self.list.selection.connect_selected_notify(move |_| {
@@ -389,6 +441,7 @@ impl App {
 
     pub fn show_view(self: &Rc<Self>, view: View) {
         self.view.set(view);
+        self.search.bar.set_search_mode(false);
         if self.outer.is_collapsed() {
             self.outer.set_show_sidebar(false);
         }
@@ -396,9 +449,7 @@ impl App {
         self.open.take();
         self.reader.clear();
         self.refresh();
-        self.list
-            .view
-            .scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        self.list.scroll_to(0);
         if let View::Folder(id) = view {
             for (_, folders) in self.folders() {
                 if let Some(f) = folders.iter().find(|f| f.id == id) {
@@ -448,6 +499,7 @@ impl App {
         }
         let view = self.view.get();
         let current = find(view);
+        let search = self.search.text();
         self.allow_actions(current);
         self.list_page
             .set_title(current.map_or(sidebar::title(view), |f| &f.title));
@@ -455,9 +507,19 @@ impl App {
             View::All(role) => Some(role),
             _ => current.map(|f| f.role),
         };
-        let outgoing = matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent;
-        let mark = current.is_none() && accounts.len() > 1;
-        let threads = if view == View::Unsent {
+        if search.is_some() {
+            self.list_page.set_title("Search");
+        }
+        self.search
+            .server
+            .set_visible(search.is_some() && !self.demo);
+        let outgoing = search.is_none()
+            && (matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent);
+        let mark = (current.is_none() || search.is_some()) && accounts.len() > 1;
+        let unsent_view = view == View::Unsent && search.is_none();
+        let threads = if let Some(text) = &search {
+            self.store.search(text).unwrap_or_default()
+        } else if unsent_view {
             unsent.iter().map(unsent_row).collect()
         } else {
             self.store.threads(view).unwrap_or_default()
@@ -468,7 +530,7 @@ impl App {
                 marker: accounts.iter().position(|a| mark && *a == thread.account),
                 thread,
                 outgoing,
-                movable: view != View::Unsent,
+                movable: !unsent_view,
             })
             .collect();
 
@@ -481,12 +543,13 @@ impl App {
         self.updating.set(false);
         self.list_stack
             .set_visible_child_name(if empty { "empty" } else { "list" });
-        self.show_empty(accounts.is_empty());
+        self.show_empty(accounts.is_empty(), search.is_some());
 
         let open = self.open.borrow().clone();
         if let Some((account, thread)) = open {
             if self.list.selected().is_some() {
-                self.reader.show(&account, &thread, self.view.get());
+                let view = self.view_for(&account, &thread);
+                self.reader.show(&account, &thread, view);
             } else {
                 // It has left this folder, for example because it was archived on a phone.
                 self.open.take();
@@ -498,10 +561,18 @@ impl App {
         self.sidebar.set(shown, view);
     }
 
-    fn show_empty(&self, no_accounts: bool) {
-        self.empty.set_icon_name(Some("satchel-inbox-symbolic"));
+    fn show_empty(&self, no_accounts: bool, searching: bool) {
+        self.empty.set_icon_name(Some(if searching {
+            "satchel-search-symbolic"
+        } else {
+            "satchel-inbox-symbolic"
+        }));
         if !no_accounts {
-            self.empty.set_title("No Messages");
+            self.empty.set_title(if searching {
+                "No Results"
+            } else {
+                "No Messages"
+            });
             self.empty.set_child(gtk::Widget::NONE);
         } else if self.empty.child().is_none() {
             self.empty.set_title("Welcome to Satchel");
@@ -525,7 +596,7 @@ impl App {
             }
             return;
         };
-        if self.view.get() == View::Unsent {
+        if self.view.get() == View::Unsent && self.search.text().is_none() {
             // These open in a window of their own.
             if let Ok(id) = thread.thread.parse() {
                 let weak = Rc::downgrade(self);
@@ -540,13 +611,19 @@ impl App {
         }
         self.open
             .replace(Some((thread.account.clone(), thread.thread.clone())));
-        self.reader
-            .show(&thread.account, &thread.thread, self.view.get());
+        let view = self.view_for(&thread.account, &thread.thread);
+        self.reader.show(&thread.account, &thread.thread, view);
         self.panes.set_show_content(true);
-        self.mark_read(&thread.account, &thread.thread);
+        if self.search.text().is_some() {
+            self.allow_actions(None);
+        }
+        self.mark_read(&thread.account, &thread.thread, view);
     }
 
     fn load_older(&self) {
+        if self.search.text().is_some() {
+            return;
+        }
         for (_, folders) in self.folders() {
             for f in folders.iter().filter(|f| f.more) {
                 if self.view.get().includes(f) {
@@ -716,8 +793,25 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             }
         }
         Ok("reply") => app.answer(Answer::ReplyAll),
-        Ok("forward") => app.answer(Answer::Forward),
+        Ok("forward") => {
+            // Once the main window is up, or it may cover this one, and covered windows aren't drawn.
+            let weak = Rc::downgrade(app);
+            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.answer(Answer::Forward);
+                }
+            });
+        }
         Ok("suggest") => app.compose_link(""),
+        Ok("notify") => app.announce(&[satchel_core::store::Arrival {
+            account: "ann@example.org".into(),
+            thread: "t".into(),
+            from_name: "Fern & Field <b>".into(),
+            subject: "Seeds <i>& bulbs</i>".into(),
+            preview: String::new(),
+        }]),
+        Ok("search") => app.search_for("agree"),
+        Ok("shortcuts") => app.show_shortcuts(),
         Ok(menu @ ("move" | "sender" | "trust")) => {
             let (weak, menu) = (Rc::downgrade(app), menu.to_owned());
             glib::timeout_add_local_once(Duration::from_millis(1000), move || {

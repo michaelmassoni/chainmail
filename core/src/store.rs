@@ -8,10 +8,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::Result;
 use crate::compose::{Built, Draft, File, recipients_of};
-use crate::message::Meta;
+use crate::message::{Meta, searchable};
 
 /// One entry per version of the database, each building on the last. Only ever add to the end.
-const SCHEMA: [&str; 3] = [
+const SCHEMA: [&str; 4] = [
     "
 CREATE TABLE folders (
     id INTEGER PRIMARY KEY,
@@ -121,6 +121,19 @@ CREATE TABLE people (
     last INTEGER NOT NULL,
     PRIMARY KEY (account, address)
 ) WITHOUT ROWID;
+",
+    "
+-- The message being forwarded, if its formatting goes along.
+ALTER TABLE outgoing ADD COLUMN original BLOB;
+CREATE VIRTUAL TABLE search USING fts5(subject, people, body,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
+-- Deleted mail shouldn't linger here either.
+INSERT INTO search (search, rank) VALUES ('secure-delete', 1);
+ALTER TABLE messages ADD COLUMN indexed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_unindexed ON messages (id) WHERE NOT indexed;
+CREATE TRIGGER messages_deleted AFTER DELETE ON messages BEGIN
+    DELETE FROM search WHERE rowid = old.id;
+END;
 ",
 ];
 
@@ -261,6 +274,31 @@ pub struct Thread {
     pub unread: bool,
     pub has_attachments: bool,
     pub count: u32,
+}
+
+fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
+    Ok(Thread {
+        account: r.get(0)?,
+        thread: r.get(1)?,
+        date: r.get(2)?,
+        subject: r.get(3)?,
+        from_name: r.get(4)?,
+        recipients: r.get(5)?,
+        preview: r.get(6)?,
+        unread: r.get(7)?,
+        has_attachments: r.get(8)?,
+        count: r.get(9)?,
+    })
+}
+
+/// A message that has just come in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    pub account: String,
+    pub thread: String,
+    pub from_name: String,
+    pub subject: String,
+    pub preview: String,
 }
 
 /// One message in an open conversation.
@@ -551,6 +589,7 @@ impl Store {
                     params![id, new.raw],
                 )?;
                 remember_people(&tx, account, folder, new)?;
+                make_searchable(&tx, id, new.raw)?;
                 id
             }
         };
@@ -637,25 +676,115 @@ impl Store {
                                     WHERE role = ?1 OR id = ?2)
                  GROUP BY m.account, m.thread ORDER BY 3 DESC, m.thread",
             )?
-            .query_map(params![all, folder], |r| {
-                Ok(Thread {
-                    account: r.get(0)?,
-                    thread: r.get(1)?,
-                    date: r.get(2)?,
-                    subject: r.get(3)?,
-                    from_name: r.get(4)?,
-                    recipients: r.get(5)?,
-                    preview: r.get(6)?,
-                    unread: r.get(7)?,
-                    has_attachments: r.get(8)?,
-                    count: r.get(9)?,
-                })
-            })?
+            .query_map(params![all, folder], thread_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Everything in a conversation, oldest first. Deleted mail and spam only show up when
     /// looking in those folders.
+    /// Conversations with a message that has all of these words, or words that start with them.
+    /// Spam and trash are left out.
+    pub fn search(&self, text: &str) -> Result<Vec<Thread>> {
+        let words: Vec<String> = words(text).iter().map(|w| format!("\"{w}\"*")).collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT m.account, m.thread, MAX(m.date), m.subject, m.from_name, m.recipients,
+                    m.preview, SUM(m.seen = 0) > 0, SUM(m.attachments) > 0,
+                    (SELECT COUNT(*) FROM messages x
+                     WHERE x.account = m.account AND x.thread = m.thread
+                       AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                                   WHERE s.message = x.id AND f.role NOT IN ('trash', 'junk')))
+                 FROM messages m
+                 WHERE m.id IN (SELECT rowid FROM search WHERE search MATCH ?1)
+                   AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                               WHERE s.message = m.id AND f.role NOT IN ('trash', 'junk'))
+                   -- On Gmail it's in All Mail as well, until the server hears about it.
+                   AND NOT EXISTS (SELECT 1 FROM actions WHERE message = m.id AND kind = 'trash')
+                 GROUP BY m.account, m.thread ORDER BY 3 DESC, m.thread LIMIT 200",
+            )?
+            .query_map([words.join(" ")], thread_row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The folder to act on for a conversation found by searching: the inbox if it's there.
+    pub fn home(&self, account: &str, thread: &str) -> Result<Option<Folder>> {
+        let id: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT f.id FROM shown s JOIN folders f ON f.id = s.folder
+                 JOIN messages m ON m.id = s.message
+                 WHERE m.account = ?1 AND m.thread = ?2 AND f.role NOT IN ('trash', 'junk')
+                 ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'other' THEN 1
+                                      WHEN 'archive' THEN 2 ELSE 3 END, m.date DESC LIMIT 1",
+                params![account, thread],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let folders = self.folders(account)?;
+        Ok(folders.into_iter().find(|f| Some(f.id) == id))
+    }
+
+    /// Unread mail in a folder from this UID on, newest first.
+    pub(crate) fn arrived(&self, folder: i64, since: u32) -> Result<Vec<Arrival>> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT m.account, m.thread, m.from_name, m.subject, m.preview
+                 FROM shown l JOIN messages m ON m.id = l.message
+                 WHERE l.folder = ?1 AND l.uid >= ?2 AND NOT m.seen ORDER BY m.date DESC",
+            )?
+            .query_map(params![folder, since], |r| {
+                Ok(Arrival {
+                    account: r.get(0)?,
+                    thread: r.get(1)?,
+                    from_name: r.get(2)?,
+                    subject: r.get(3)?,
+                    preview: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Makes some older mail searchable. False once there's none left.
+    pub(crate) fn index(&mut self, count: usize) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let left: Vec<(i64, Vec<u8>)> = tx
+            .prepare(
+                "SELECT m.id, raw.data FROM messages m JOIN raw ON raw.message = m.id
+                 WHERE NOT m.indexed ORDER BY m.id DESC LIMIT ?1",
+            )?
+            .query_map([count as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, raw) in &left {
+            make_searchable(&tx, *id, raw)?;
+        }
+        tx.commit()?;
+        Ok(!left.is_empty())
+    }
+
+    /// Keeps the message a draft forwards, or lets go of it.
+    pub fn set_original(&self, id: i64, raw: Option<&[u8]>) -> Result<()> {
+        self.db.execute(
+            "UPDATE outgoing SET original = ?2, message_id = NULL WHERE id = ?1",
+            params![id, raw],
+        )?;
+        Ok(())
+    }
+
+    pub fn original(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row("SELECT original FROM outgoing WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
     pub fn thread(&self, account: &str, thread: &str, view: View) -> Result<Vec<StoredMessage>> {
         Ok(self
             .db
@@ -1361,6 +1490,23 @@ fn gather_people(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn make_searchable(tx: &Transaction<'_>, id: i64, raw: &[u8]) -> Result<()> {
+    let (subject, people, body) = searchable(raw);
+    tx.prepare_cached("INSERT INTO search (rowid, subject, people, body) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![id, subject, people, body])?;
+    tx.prepare_cached("UPDATE messages SET indexed = 1 WHERE id = ?1")?
+        .execute([id])?;
+    Ok(())
+}
+
+/// What to look for, one word at a time. Quotes and lone punctuation are left out.
+pub(crate) fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| w.replace(|c: char| c == '"' || c == '\\' || c.is_control(), ""))
+        .filter(|w| w.contains(char::is_alphanumeric))
+        .collect()
+}
+
 fn drop_orphans(tx: &Transaction<'_>, account: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM messages WHERE account = ?1
@@ -1505,7 +1651,7 @@ mod tests {
         s.attach(id, &file).unwrap();
         assert_eq!(s.attached(id).unwrap()[0].2, 5);
         let build = |draft: &Draft, message_id| {
-            crate::compose::build(draft, "Ann", s.files(id).unwrap(), message_id).unwrap()
+            crate::compose::build(draft, "Ann", s.files(id).unwrap(), None, message_id).unwrap()
         };
         let built = build(&draft, None);
         assert!(s.queue(id, &built).unwrap());
@@ -1536,6 +1682,82 @@ mod tests {
         assert!(s.discard(id).unwrap());
         assert!(s.unsent().unwrap().is_empty());
         assert!(s.files(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn searching_finds_words_wherever_they_are() {
+        let mut s = Store::in_memory().unwrap();
+        let folder = |n: &str, r| (n.to_owned(), n.to_owned(), r);
+        s.set_folders(
+            ANN,
+            &[
+                folder("INBOX", Role::Inbox),
+                folder("All", Role::Archive),
+                folder("Trash", Role::Trash),
+            ],
+        )
+        .unwrap();
+        let f: Vec<i64> = s.folders(ANN).unwrap().iter().map(|f| f.id).collect();
+        let mail = |s: &mut Store, folder: i64, n: u32, raw: &str| {
+            let new = Incoming {
+                uid: n,
+                key: &n.to_string(),
+                thread: Some(format!("t{n}")),
+                date: n.into(),
+                seen: n == 1,
+                flagged: false,
+                meta: &crate::message::meta(raw.as_bytes()),
+                raw: raw.as_bytes(),
+            };
+            s.add(ANN, folder, &new).unwrap();
+        };
+        let café = "From: Zoë <zoe@shop.example>\r\nSubject: Café receipt\r\n\r\nTotal: \"12.50\"";
+        mail(&mut s, f[0], 1, café);
+        s.link(ANN, f[1], 1, "1").unwrap();
+        mail(
+            &mut s,
+            f[1],
+            2,
+            "From: bob@example.com\r\nSubject: Hi\r\n\r\nThe receipts",
+        );
+        mail(&mut s, f[2], 3, "Subject: receipt\r\n\r\nthrown away");
+        let find = |s: &Store, text: &str| -> Vec<String> {
+            let found = s.search(text).unwrap();
+            found.into_iter().map(|t| t.thread).collect()
+        };
+        assert_eq!(find(&s, "receipt"), ["t2", "t1"]);
+        assert_eq!(find(&s, "cafe rec"), ["t1"]);
+        assert_eq!(find(&s, "zoe@shop.example"), ["t1"]);
+        assert_eq!(find(&s, "12.50"), ["t1"]);
+        assert_eq!(find(&s, "bob"), ["t2"]);
+        for odd in [
+            "",
+            " \" ",
+            "&",
+            "(receipt",
+            "a\" OR \"b",
+            "NEAR(",
+            "receipt nothere",
+        ] {
+            let expect = if odd == "(receipt" { 2 } else { 0 };
+            assert_eq!(find(&s, odd).len(), expect, "{odd}");
+        }
+        let home = |s: &Store, t| s.home(ANN, t).unwrap().map(|f| f.role);
+        assert_eq!(home(&s, "t1"), Some(Role::Inbox));
+        assert_eq!(home(&s, "t2"), Some(Role::Archive));
+        assert_eq!(home(&s, "t3"), None);
+        let new = s.arrived(f[1], 2).unwrap();
+        assert_eq!((new.len(), new[0].subject.as_str()), (1, "Hi"));
+
+        // Deleted, it's gone from the results at once, and from the index with the message.
+        s.move_thread(ANN, "t1", View::Folder(f[0]), Target::Trash)
+            .unwrap();
+        assert!(find(&s, "cafe").is_empty());
+        s.remove_account(ANN).unwrap();
+        let left: i64 =
+            s.db.query_row("SELECT COUNT(*) FROM search", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]
@@ -1652,10 +1874,17 @@ mod tests {
         };
         s.add(ANN, sent, &new).unwrap();
         // As the second version left it.
-        s.db.execute_batch("DROP TABLE files; DROP TABLE outgoing; DROP TABLE people;")
+        s.db.execute_batch(
+            "DROP TABLE files; DROP TABLE outgoing; DROP TABLE people; DROP TRIGGER messages_deleted;
+             DROP TABLE search; DROP INDEX messages_unindexed; ALTER TABLE messages DROP COLUMN indexed;",
+        )
             .unwrap();
         s.db.pragma_update(None, "user_version", 2).unwrap();
-        let s = Store::prepare(s.db).unwrap();
+        let mut s = Store::prepare(s.db).unwrap();
+        assert!(s.search("bob").unwrap().is_empty());
+        assert!(s.index(20).unwrap());
+        assert!(!s.index(20).unwrap());
+        assert_eq!(s.search("bob").unwrap().len(), 1);
         assert_eq!(s.threads(View::Folder(sent)).unwrap().len(), 1);
         assert_eq!(
             s.people("bob").unwrap(),

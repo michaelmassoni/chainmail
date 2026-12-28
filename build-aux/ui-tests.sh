@@ -55,6 +55,7 @@ shots() { # which display; in each, shots that change what others show come last
       shot thread 1100x760 0
       shot move 1100x760 0 SATCHEL_SHOW=move
       shot sender 1100x760 0 SATCHEL_SHOW=sender
+      shot shortcuts 1100x760 9999 SATCHEL_SHOW=shortcuts
       shot not-found 1100x760 9999 SATCHEL_SHOW=not-found
       shot reply 1100x760 0 SATCHEL_SHOW=reply
       shot mail-link 1100x760 9999 A= "mailto:bob@example.com?subject=Hello%20there"
@@ -68,6 +69,7 @@ shots() { # which display; in each, shots that change what others show come last
       printf '["ann@example.org\\u001fPersonal","ann.example@gmail.com"]' \
         > "$tmp/two/data/collapsed.json"
       shot attachment 1100x760 1
+      shot search 1100x760 0 SATCHEL_SHOW=search
       ;;
     three)
       shot narrow 420x720 9999
@@ -75,6 +77,7 @@ shots() { # which display; in each, shots that change what others show come last
       shot accounts 1100x760 9999 SATCHEL_SHOW=accounts
       shot suggest 1100x760 9999 SATCHEL_SHOW=suggest
       shot forward 1100x760 1 SATCHEL_SHOW=forward
+      shot forward-html 1100x760 2 SATCHEL_SHOW=forward
       shot combined 1100x760 9999 SATCHEL_SHOW=combined
       ;;
   esac
