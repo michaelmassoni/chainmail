@@ -71,8 +71,10 @@
 - **Forwarding** keeps the original's formatting and embedded pictures below your plain-text note.
   The original can be left out but not edited. Its remote images stay blocked here, but the
   recipient's app may load them.
-- **Search** looks through the mail on this computer as you type, in every account. Search Server
-  asks the servers for older mail, only when clicked. Neither covers Spam or Trash.
+- **Search** looks through the mail on this computer as you type, in every account and folder,
+  including Spam, Trash and drafts. Search Server asks the servers for older mail, only when
+  clicked. Each result shows its folder. A conversation in several counts as being in the inbox if
+  it's there, and in Spam or Trash only if nothing else in it matches.
 - **Actions on a search result** apply to the folder it's in, not the one shown before searching.
 - **Notifications** are only for mail that arrives after the first sync. The sender chooses their
   name and subject, so markup in them is made harmless: a desktop could otherwise load a picture
@@ -81,3 +83,9 @@
 - **Quit** (menu or Ctrl+Q) ends Satchel; logging out does the same, finishing changes first.
 - **Font DPI** is set to the standard 96 where the desktop gives none. Otherwise WebKit gives every
   web view but the first a zoom of NaN, and it looks blank.
+- **Selecting several** closes the open message, so it's always clear what an action applies to.
+  Moving them is one action: one Undo brings all of them back. Moving to a folder needs them to be
+  from one account, and drafts can't be selected.
+- **Closing a message being written** asks whether to keep it as a draft, unless nothing was
+  changed since it opened. It's still saved while you write, in case something goes wrong. Quitting
+  asks too, but logging out can't wait for an answer, so it saves.

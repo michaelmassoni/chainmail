@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use satchel_core::store::{Role, View};
+use satchel_core::store::{Folder, Role, Thread, View};
 
+use crate::list::Place;
 use crate::window::App;
 
 const ON_SERVER: &str = "Search Older Mail on the Server";
@@ -151,11 +152,41 @@ impl App {
     pub fn view_for(&self, account: &str, thread: &str) -> View {
         match self.search.text() {
             None => self.view.get(),
-            Some(_) => match self.store.home(account, thread) {
-                Ok(Some(folder)) => View::Folder(folder.id),
-                _ => self.view.get(),
-            },
+            Some(_) => (0..self.list.len())
+                .filter_map(|n| self.list.get(n))
+                .find(|i| i.thread.account == account && i.thread.thread == thread)
+                .and_then(|i| i.place)
+                .map_or(self.view.get(), |place| place.view),
         }
+    }
+
+    /// Everything that matches a search, with where it is.
+    pub fn results(&self, text: &str) -> Vec<(Thread, Place)> {
+        let folders: Vec<Folder> = self.folders().into_iter().flat_map(|(_, f)| f).collect();
+        let found = self.store.search(text).unwrap_or_default();
+        let mut results: Vec<(Thread, Place)> = found
+            .into_iter()
+            .filter_map(|(thread, id)| {
+                let folder = folders.iter().find(|f| f.id == id)?;
+                let place = Place {
+                    view: View::Folder(id),
+                    title: folder.title.clone(),
+                    icon: crate::sidebar::icon(folder.role),
+                };
+                Some((thread, place))
+            })
+            .collect();
+        let unsent = self.store.search_unsent(text).unwrap_or_default();
+        results.extend(unsent.iter().map(|message| {
+            let place = Place {
+                view: View::Unsent,
+                title: "Unsent".into(),
+                icon: crate::sidebar::icon(Role::Drafts),
+            };
+            (crate::window::unsent_row(message), place)
+        }));
+        results.sort_by_key(|(thread, _)| std::cmp::Reverse(thread.date));
+        results
     }
 
     /// Goes to a conversation, wherever it is.
@@ -271,6 +302,12 @@ const KEYS: &[(&str, Keys)] = &[
             ("e", "Archive", action!("win.archive")),
             ("Delete", "Delete", action!("win.delete")),
             ("u", "Mark as unread", action!("win.mark-unread")),
+            ("x", "Start or stop selecting", action!("win.select")),
+            (
+                "Escape",
+                "Stop selecting",
+                Key::Do(|this| this.stop_selecting()),
+            ),
         ],
     ),
     (
@@ -335,9 +372,27 @@ mod tests {
         assert_eq!(home.role, Role::Inbox);
         assert_eq!(this.view_for(&account, &thread), View::Folder(home.id));
         assert!(this.window.lookup_action("archive").unwrap().is_enabled());
+        // Each result says where it is, and that follows when it moves.
+        let place = || this.list.get(0).unwrap().place.unwrap().title;
+        assert_eq!(place(), "Inbox");
         WidgetExt::activate_action(&this.window, "win.archive", None).unwrap();
         this.store.undo().unwrap();
         this.settle();
+        let draft = satchel_core::compose::Draft {
+            subject: "Agreeable plan for Marcus".into(),
+            ..Default::default()
+        };
+        let (id, _) = this.store.save_draft(None, &account, &draft).unwrap();
+        this.refresh();
+        assert_eq!(this.list.len(), 2);
+        assert_eq!(place(), "Unsent");
+        this.list.selection.set_selected(0);
+        wait(200);
+        assert_eq!(this.composers.borrow()[0].id.get(), Some(id));
+        let composer = this.composers.borrow()[0].clone();
+        composer.window.close(); // nothing was changed, so it doesn't ask
+        assert!(this.composers.borrow().is_empty());
+        this.store.discard(id).unwrap();
 
         this.search_for("nothing-like-this");
         wait(400);

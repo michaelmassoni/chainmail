@@ -156,8 +156,7 @@ async fn download<S: Stream>(
     Ok(())
 }
 
-/// Has the server search everything but spam and trash, and downloads the newest matches that
-/// aren't here yet. Returns how many that was.
+/// Has the server search every folder, and downloads the newest matches that aren't here yet. Returns how many that was.
 pub async fn search<S: Stream>(
     imap: &mut Imap<S>,
     store: &Mutex<Store>,
@@ -184,10 +183,9 @@ pub async fn search<S: Stream>(
         query.push_str(&words.join(" "));
     }
     let mut folders = lock(store).folders(account)?;
-    folders.retain(|f| !matches!(f.role, Role::Junk | Role::Trash));
-    // Gmail's archive is All Mail, which has everything.
-    if gmail && let Some(all) = folders.iter().position(|f| f.role == Role::Archive) {
-        folders = vec![folders.swap_remove(all)];
+    // Gmail's archive is All Mail, which has everything but spam and trash.
+    if gmail && folders.iter().any(|f| f.role == Role::Archive) {
+        folders.retain(|f| matches!(f.role, Role::Archive | Role::Junk | Role::Trash));
     }
     let mut found = 0;
     for folder in folders {

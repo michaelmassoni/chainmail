@@ -11,6 +11,7 @@ use satchel_core::compose;
 use satchel_core::imap::Place;
 use satchel_core::store::{Folder, Role, Target, View};
 
+use crate::list::Key;
 use crate::window::App;
 
 impl App {
@@ -24,7 +25,7 @@ impl App {
         let weak = Rc::downgrade(self);
         self.window
             .connect_close_request(move |_| match weak.upgrade() {
-                Some(this) => this.finish_before_closing(),
+                Some(this) => this.finish_before_closing(true),
                 None => glib::Propagation::Proceed,
             });
         let monitor = gio::NetworkMonitor::default();
@@ -70,12 +71,16 @@ impl App {
             // Nothing is ever deleted for good.
             ("delete", role != Role::Trash),
         ] {
-            if let Some(action) = self.window.lookup_action(name) {
-                action
-                    .downcast_ref::<gio::SimpleAction>()
-                    .expect("made as one")
-                    .set_enabled(allowed);
-            }
+            self.allow(name, allowed);
+        }
+    }
+
+    pub fn allow(&self, name: &str, allowed: bool) {
+        if let Some(action) = self.window.lookup_action(name) {
+            action
+                .downcast_ref::<gio::SimpleAction>()
+                .expect("made as one")
+                .set_enabled(allowed);
         }
     }
 
@@ -88,64 +93,55 @@ impl App {
         }
     }
 
-    pub fn mark_unread(self: &Rc<Self>) {
-        let Some((account, thread)) = self.open.borrow().clone() else {
-            return;
-        };
-        match self
-            .store
-            .set_seen(&account, &thread, self.view_for(&account, &thread), false)
-        {
-            Ok(_) => {
-                self.close_message();
-                self.refresh();
-                self.engine.borrow().refresh();
-            }
-            Err(e) => self.alert("Couldn't Mark as Unread", &e.to_string()),
-        }
-    }
-
-    fn close_message(&self) {
+    pub fn close_message(&self) {
         self.open.take();
         self.reader.clear();
         self.panes.set_show_content(false);
         self.list.selection.set_selected(gtk::INVALID_LIST_POSITION);
     }
 
-    /// Moves the open conversation, with a few seconds to change your mind before the server
-    /// is told.
-    pub fn move_open(self: &Rc<Self>, target: Target) {
-        let open = self.open.borrow().clone();
-        if let Some((account, thread)) = open {
-            self.move_thread(&account, &thread, target);
-        }
-    }
-
-    /// The same for any conversation in the list.
-    pub fn move_thread(self: &Rc<Self>, account: &str, thread: &str, target: Target) {
+    /// Moves conversations together, with a few seconds to change your mind before the server is
+    /// told.
+    pub fn move_threads(self: &Rc<Self>, threads: &[Key], target: Target) {
         // Only the latest move can be undone.
         self.settle();
-        let title = match target {
-            Target::Archive => "Archived".to_owned(),
-            Target::Trash | Target::Sent => "Moved to Trash".to_owned(),
-            Target::Folder(id) => {
-                let folders = self.store.folders(account).unwrap_or_default();
-                let folder = folders.into_iter().find(|f| f.id == id);
-                format!("Moved to {}", folder.map_or(String::new(), |f| f.title))
+        let mut moved = 0;
+        for (account, thread) in threads {
+            let view = self.view_for(account, thread);
+            match self.store.move_thread(account, thread, view, target) {
+                Ok(did) => moved += usize::from(did),
+                Err(e) => {
+                    // All or none: this takes back the ones before it.
+                    let _ = self.store.undo();
+                    return self.alert("Couldn't Move the Messages", &e.to_string());
+                }
             }
-        };
-        match self
-            .store
-            .move_thread(account, thread, self.view_for(account, thread), target)
-        {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(e) => return self.alert("Couldn't Move the Message", &e.to_string()),
         }
-        let open = self.open.borrow().as_ref() == Some(&(account.to_owned(), thread.to_owned()));
+        if moved == 0 {
+            return;
+        }
+        let folder = |id| {
+            let folders = self.folders().into_iter().flat_map(|(_, f)| f);
+            let folder = folders.into_iter().find(|f| f.id == id);
+            folder.map_or(String::new(), |f| f.title)
+        };
+        let title = match (target, moved) {
+            (Target::Archive, 1) => "Archived".to_owned(),
+            (Target::Archive, n) => format!("{n} conversations archived"),
+            (Target::Trash | Target::Sent, 1) => "Moved to Trash".to_owned(),
+            (Target::Trash | Target::Sent, n) => format!("{n} conversations moved to Trash"),
+            (Target::Folder(id), 1) => format!("Moved to {}", folder(id)),
+            (Target::Folder(id), n) => format!("{n} conversations moved to {}", folder(id)),
+        };
+        let open = self
+            .open
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| threads.contains(o));
         if open {
             self.close_message();
         }
+        self.stop_selecting();
         self.refresh();
         self.offer_undo(&title, |this| {
             if let Err(e) = this.store.undo() {
@@ -215,13 +211,34 @@ impl App {
         self.engine.borrow().refresh();
     }
 
-    /// Ends Satchel, whether or not it's set to keep running.
+    /// Ends Satchel, whether or not it's set to keep running. Asks about unsaved drafts first.
     pub fn quit(self: &Rc<Self>) {
+        self.end(true);
+    }
+
+    /// The same without asking anything: drafts are saved.
+    pub fn quit_now(self: &Rc<Self>) {
+        self.end(false);
+    }
+
+    fn end(self: &Rc<Self>, ask: bool) {
         self.quitting.set(true);
-        if self.finish_before_closing() == glib::Propagation::Proceed {
+        if self.finish_before_closing(ask) == glib::Propagation::Proceed {
             self.window.destroy();
         } else if self.window.is_visible() {
-            self.quitting.set(false); // a draft couldn't be saved
+            self.quitting.set(false); // a draft needs an answer, or couldn't be saved
+        }
+    }
+
+    /// A draft that held up closing has been dealt with, or is to stay open after all.
+    pub fn draft_answered(self: &Rc<Self>, go_on: bool) {
+        if !self.leaving.replace(false) {
+            return;
+        }
+        if go_on {
+            self.quit();
+        } else {
+            self.quitting.set(false);
         }
     }
 
@@ -231,18 +248,24 @@ impl App {
     }
 
     /// Gives the last changes a moment to reach the server. Anything left is sent next time.
-    fn finish_before_closing(self: &Rc<Self>) -> glib::Propagation {
+    fn finish_before_closing(self: &Rc<Self>, ask: bool) -> glib::Propagation {
         self.settle();
-        let composers: Vec<_> = self.composers.borrow().iter().cloned().collect();
-        for composer in composers {
-            composer.window.close(); // saves the draft
-            if composer.window.is_visible() {
-                return glib::Propagation::Stop; // it couldn't, and says why
-            }
-        }
         if self.stays.get() && !self.quitting.get() && self.preferences.borrow().background {
+            // Anything being written stays open in its own window.
             self.window.set_visible(false);
             return glib::Propagation::Stop;
+        }
+        let composers: Vec<_> = self.composers.borrow().iter().cloned().collect();
+        for composer in composers {
+            if ask && composer.is_unsaved() {
+                self.leaving.set(true);
+                composer.window.present();
+                composer.window.close(); // asks, and then this goes on
+                return glib::Propagation::Stop;
+            }
+            if !composer.keep() {
+                return glib::Propagation::Stop; // it couldn't, and says why
+            }
         }
         if self.demo || self.store.waiting().unwrap_or(0) == 0 {
             return glib::Propagation::Proceed;
@@ -269,21 +292,17 @@ impl App {
         glib::Propagation::Stop
     }
 
-    /// The folders the open conversation could move to.
-    fn folder_picker(self: &Rc<Self>) -> gtk::Popover {
-        let account = self
-            .open
-            .borrow()
-            .as_ref()
-            .map(|(account, _)| account.clone());
-        let mut folders = account
-            .and_then(|a| self.store.folders(&a).ok())
+    /// The folders that what's chosen could move to. It's all from one account.
+    pub fn folder_picker(self: &Rc<Self>) -> gtk::Popover {
+        let chosen = self.chosen();
+        let views: Vec<View> = chosen.iter().map(|(a, t)| self.view_for(a, t)).collect();
+        let mut folders = chosen
+            .first()
+            .and_then(|(account, _)| self.store.folders(account).ok())
             .unwrap_or_default();
-        let current = match self.open.borrow().as_ref() {
-            Some((account, thread)) => self.view_for(account, thread),
-            None => self.view.get(),
-        };
-        folders.retain(|f| !current.includes(f) && !matches!(f.role, Role::Drafts | Role::Sent));
+        folders.retain(|f| {
+            !views.iter().all(|v| v.includes(f)) && !matches!(f.role, Role::Drafts | Role::Sent)
+        });
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["navigation-sidebar"])
@@ -313,7 +332,7 @@ impl App {
                 popover.popdown();
             }
             if let (Some(this), Some(f)) = (weak.upgrade(), folders.get(row.index() as usize)) {
-                this.move_open(Target::Folder(f.id));
+                this.move_chosen(Target::Folder(f.id));
             }
         });
         popover

@@ -177,6 +177,43 @@ fn main() -> satchel_core::Result<()> {
             &text("Thanks. example.org is renewed for a year."),
         ),
     )?;
+    // Found in different folders by the same search.
+    for (account, folder, from, subject) in [
+        (
+            home,
+            3,
+            "Fern & Field <hello@fernfield.example>",
+            "Spring seed list",
+        ),
+        (
+            home,
+            6,
+            "Fern & Field <hello@fernfield.example>",
+            "Seed order receipt",
+        ),
+        (
+            work,
+            4,
+            "Prize Desk <win@prizes.example>",
+            "You won free seeds",
+        ),
+        (
+            work,
+            5,
+            "Allotment News <news@allotment.example>",
+            "Seed swap postponed",
+        ),
+        (home, 2, me, "Spare seeds"),
+    ] {
+        let to = if from == me {
+            "Priya Shah <priya@example.com>"
+        } else {
+            me
+        };
+        let id = format!("f{folder}");
+        let mail = mail(from, to, subject, &id, "", &text("Invented mail."));
+        add(account, folder, 100 + folder as i64, true, mail)?;
+    }
     for n in 0..extra {
         add(
             home,

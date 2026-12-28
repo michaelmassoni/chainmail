@@ -1,4 +1,5 @@
-//! The window for writing a message. Everything is saved as you go.
+//! The window for writing a message. It's saved as you go, in case something goes wrong, and closing
+//! it asks whether to keep that as a draft.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,6 +38,11 @@ pub struct Composer {
     /// The parts of the draft that aren't shown, such as what it replies to.
     draft: RefCell<Draft>,
     save_due: Cell<bool>,
+    /// The message and its files as they were when it opened.
+    opened: RefCell<Option<(Draft, Vec<i64>)>>,
+    /// It was a draft already, and not started just now.
+    reopened: bool,
+    asking: Cell<bool>,
     /// Set once there's nothing left to save.
     finished: Cell<bool>,
 }
@@ -58,6 +64,7 @@ impl App {
         if let Some(raw) = original {
             composer.include(raw);
         }
+        composer.opened.replace(Some(composer.state()));
         composer.window.present();
     }
 
@@ -108,6 +115,7 @@ impl App {
         if let Some(account) = account {
             let problem = message.problem.clone();
             let composer = Composer::new(self, message.draft, &account, Some((id, problem)));
+            composer.opened.replace(Some(composer.state()));
             composer.window.present();
         }
         self.refresh();
@@ -285,6 +293,9 @@ impl Composer {
             original,
             preview,
             draft: RefCell::new(draft),
+            opened: RefCell::default(),
+            reopened: id.is_some(),
+            asking: Cell::default(),
             save_due: Cell::default(),
             finished: Cell::default(),
         });
@@ -586,21 +597,87 @@ impl Composer {
         Ok(id)
     }
 
-    fn closing(&self) -> glib::Propagation {
-        if self.finished.get() {
-            return glib::Propagation::Proceed;
-        }
+    fn state(&self) -> (Draft, Vec<i64>) {
+        let files = self
+            .id
+            .get()
+            .and_then(|id| self.app.store.attached(id).ok());
+        let files = files.unwrap_or_default().into_iter().map(|(id, ..)| id);
+        (self.current(), files.collect())
+    }
+
+    /// Whether closing it would leave something of yours undecided.
+    pub fn is_unsaved(&self) -> bool {
+        !self.finished.get() && !self.is_blank() && *self.opened.borrow() != Some(self.state())
+    }
+
+    /// Closes it without asking. What was written is saved, but nothing is left behind of a message
+    /// that was only opened. False if it couldn't be saved.
+    pub fn keep(self: &Rc<Self>) -> bool {
+        let worth_keeping = !self.is_blank() && (self.reopened || self.is_unsaved());
         let result = match self.id.get() {
-            Some(id) if self.is_blank() => self.app.store.discard(id).map(drop),
-            None if self.is_blank() => Ok(()),
-            _ => self.save().map(|_| self.app.say("Draft saved in Unsent")),
+            _ if worth_keeping => self.save().map(|_| self.app.say("Draft saved in Unsent")),
+            Some(id) => self.app.store.discard(id).map(drop),
+            None => Ok(()),
         };
         if let Err(e) = result {
             self.alert("Couldn't Save the Draft", &e.to_string());
-            return glib::Propagation::Stop;
+            self.app.draft_answered(false);
+            return false;
         }
         self.close();
+        true
+    }
+
+    fn closing(self: &Rc<Self>) -> glib::Propagation {
+        if self.finished.get() {
+            return glib::Propagation::Proceed;
+        }
+        if !self.is_unsaved() {
+            self.keep();
+            return glib::Propagation::Stop;
+        }
+        if self.asking.replace(true) {
+            return glib::Propagation::Stop;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Save as a Draft?"),
+            Some("If you discard this message, it will be deleted from this computer."),
+        );
+        dialog.add_responses(&[
+            ("cancel", "Keep Writing"),
+            ("discard", "Discard"),
+            ("save", "Save Draft"),
+        ]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, answer| {
+            let Some(this) = weak.upgrade() else { return };
+            this.asking.set(false);
+            match answer {
+                "save" => drop(this.keep()),
+                "discard" => this.delete(),
+                _ => this.app.draft_answered(false),
+            }
+        });
+        // Shown during the closing itself, it would be closed right away.
+        let window = self.window.clone();
+        glib::timeout_add_local_once(Duration::ZERO, move || dialog.present(Some(&window)));
         glib::Propagation::Stop
+    }
+
+    /// Deletes it and closes the window.
+    fn delete(&self) {
+        match self.id.get().map(|id| self.app.store.discard(id)) {
+            Some(Err(e)) => {
+                self.alert("Couldn't Discard the Message", &e.to_string());
+                self.app.draft_answered(false);
+            }
+            _ => self.close(),
+        }
     }
 
     /// Closes the window, without saving.
@@ -612,6 +689,7 @@ impl Composer {
             .retain(|c| c.window != self.window);
         self.window.destroy();
         self.app.refresh();
+        self.app.draft_answered(true);
     }
 
     fn discard(self: &Rc<Self>) {
@@ -628,10 +706,7 @@ impl Composer {
         let weak = Rc::downgrade(self);
         dialog.connect_response(Some("discard"), move |_, _| {
             if let Some(this) = weak.upgrade() {
-                match this.id.get().map(|id| this.app.store.discard(id)) {
-                    Some(Err(e)) => this.alert("Couldn't Discard the Message", &e.to_string()),
-                    _ => this.close(),
-                }
+                this.delete();
             }
         });
         dialog.present(Some(&self.window));
@@ -1035,6 +1110,20 @@ mod tests {
             let list = this.composers.borrow();
             list.last().unwrap().clone()
         };
+        // Answers the question about saving, which must be there.
+        let answer = |c: &Rc<Composer>, response: &str| {
+            if c.window.visible_dialog().is_none() {
+                c.window.close();
+                wait(100);
+            }
+            let dialog = c.window.visible_dialog().expect("it asks");
+            dialog.emit_by_name_with_details::<()>(
+                "response",
+                glib::Quark::from_str(response),
+                &[&response],
+            );
+            dialog.force_close();
+        };
         let press = |c: &Composer, name: &str| {
             WidgetExt::activate_action(&c.window, name, None).unwrap();
         };
@@ -1045,7 +1134,22 @@ mod tests {
         assert!(this.composers.borrow().is_empty());
         assert!(this.store.unsent().unwrap().is_empty());
 
-        // Closing keeps a draft, and it opens again as it was, in just one window.
+        // So does one that was only opened, and one that's discarded.
+        this.compose_link("mailto:bob@example.com");
+        composer().window.close();
+        assert!(this.composers.borrow().is_empty());
+        this.compose_link("mailto:bob@example.com");
+        let c = composer();
+        c.body.buffer().set_text("Never mind");
+        c.save().unwrap();
+        answer(&c, "cancel");
+        assert_eq!(this.composers.borrow().len(), 1);
+        answer(&c, "discard");
+        drop(c);
+        assert!(this.composers.borrow().is_empty());
+        assert!(this.store.unsent().unwrap().is_empty());
+
+        // Closing can keep a draft, and it opens again as it was, in just one window.
         this.compose_link("mailto:bob@example.com?subject=Plans");
         let c = composer();
         c.attach(&File {
@@ -1054,7 +1158,7 @@ mod tests {
             data: b"hello".to_vec(),
         });
         let id = c.id.get().unwrap();
-        c.window.close();
+        answer(&c, "save");
         drop(c);
         this.show_view(View::Unsent);
         assert_eq!(this.list.len(), 1);
@@ -1123,11 +1227,13 @@ mod tests {
         let id = c.id.get().unwrap();
         assert!(c.original.is_visible());
         c.to.set_text("bob@example.com");
-        c.window.close();
+        answer(&c, "save");
         this.edit(id);
         let c = composer();
         assert!(c.original.is_visible(), "still there in a saved draft");
+        assert!(!c.is_unsaved());
         press(&c, "compose.leave-out");
+        assert!(c.is_unsaved());
         assert!(!c.original.is_visible());
         assert!(this.store.original(id).unwrap().is_none());
         c.close();
@@ -1137,7 +1243,23 @@ mod tests {
         // The tests share their mail, and another starts from an unread message.
         WidgetExt::activate_action(&this.window, "win.mark-unread", None).unwrap();
         drop(c);
-        this.window.destroy();
+
+        // Quitting asks first, and goes on once that's answered.
+        this.compose_link("");
+        let c = composer();
+        c.subject.set_text("Half a thought");
+        this.quit();
+        assert!(!app.windows().is_empty());
+        wait(50);
+        answer(&c, "cancel");
+        wait(50);
+        assert!(!app.windows().is_empty() && !this.leaving.get());
+        this.quit();
+        wait(50);
+        answer(&c, "discard");
+        wait(200);
+        assert!(app.windows().is_empty());
+        assert!(this.store.unsent().unwrap().is_empty());
     }
 
     #[test]

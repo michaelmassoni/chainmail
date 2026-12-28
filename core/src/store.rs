@@ -276,6 +276,10 @@ pub struct Thread {
     pub count: u32,
 }
 
+/// Of the folders a conversation is in, which one to call its place.
+const MAIN_FIRST: &str = "CASE f.role WHEN 'inbox' THEN 0 WHEN 'other' THEN 1 WHEN 'archive' THEN 2
+    ELSE 3 END, m.date DESC, f.id";
+
 fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
     Ok(Thread {
         account: r.get(0)?,
@@ -680,46 +684,84 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Everything in a conversation, oldest first. Deleted mail and spam only show up when
-    /// looking in those folders.
-    /// Conversations with a message that has all of these words, or words that start with them.
-    /// Spam and trash are left out.
-    pub fn search(&self, text: &str) -> Result<Vec<Thread>> {
+    /// Conversations with a message that has all of these words, or words that start with them,
+    /// each with the folder it was found in. That's where the conversation mainly is, unless only
+    /// a deleted or spam message matches.
+    pub fn search(&self, text: &str) -> Result<Vec<(Thread, i64)>> {
         let words: Vec<String> = words(text).iter().map(|w| format!("\"{w}\"*")).collect();
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        // With a single MAX(), SQLite takes the other columns from that newest row.
+        let query = format!(
+            "SELECT account, thread, newest, subject, from_name, recipients, preview, unread, files,
+                (SELECT COUNT(*) FROM messages x
+                 WHERE x.account = found.account AND x.thread = found.thread
+                   AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                               WHERE s.message = x.id
+                                 AND (f.role NOT IN ('trash', 'junk') OR f.id = found.place))),
+                place
+             FROM (
+                SELECT hits.*,
+                    (SELECT f.id FROM shown s JOIN folders f ON f.id = s.folder
+                     JOIN messages m ON m.id = s.message
+                     WHERE m.account = hits.account AND m.thread = hits.thread
+                       AND (f.role IN ('trash', 'junk')) = (hits.kept = 0)
+                     ORDER BY {MAIN_FIRST} LIMIT 1) AS place
+                FROM (
+                    SELECT account, thread, MAX(date) AS newest, subject, from_name, recipients,
+                        preview, SUM(seen = 0) > 0 AS unread, SUM(attachments) > 0 AS files,
+                        SUM(EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                                    WHERE s.message = messages.id
+                                      AND f.role NOT IN ('trash', 'junk'))) AS kept
+                    FROM messages
+                    WHERE id IN (SELECT rowid FROM search WHERE search MATCH ?1)
+                      AND EXISTS (SELECT 1 FROM shown WHERE message = messages.id)
+                      -- On Gmail it's in All Mail as well, until the server hears about it.
+                      AND NOT EXISTS (SELECT 1 FROM actions
+                                      WHERE message = messages.id AND kind = 'trash')
+                    GROUP BY account, thread ORDER BY newest DESC, thread LIMIT 200
+                ) hits
+             ) found
+             ORDER BY newest DESC, thread"
+        );
         Ok(self
             .db
-            .prepare_cached(
-                "SELECT m.account, m.thread, MAX(m.date), m.subject, m.from_name, m.recipients,
-                    m.preview, SUM(m.seen = 0) > 0, SUM(m.attachments) > 0,
-                    (SELECT COUNT(*) FROM messages x
-                     WHERE x.account = m.account AND x.thread = m.thread
-                       AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
-                                   WHERE s.message = x.id AND f.role NOT IN ('trash', 'junk')))
-                 FROM messages m
-                 WHERE m.id IN (SELECT rowid FROM search WHERE search MATCH ?1)
-                   AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
-                               WHERE s.message = m.id AND f.role NOT IN ('trash', 'junk'))
-                   -- On Gmail it's in All Mail as well, until the server hears about it.
-                   AND NOT EXISTS (SELECT 1 FROM actions WHERE message = m.id AND kind = 'trash')
-                 GROUP BY m.account, m.thread ORDER BY 3 DESC, m.thread LIMIT 200",
-            )?
-            .query_map([words.join(" ")], thread_row)?
+            .prepare_cached(&query)?
+            .query_map([words.join(" ")], |r| Ok((thread_row(r)?, r.get(10)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The folder to act on for a conversation found by searching: the inbox if it's there.
+    /// Drafts and unsent messages with all of these words, or words that start with them.
+    pub fn search_unsent(&self, text: &str) -> Result<Vec<Outgoing>> {
+        let wanted: Vec<String> = words(text).iter().map(|w| w.to_lowercase()).collect();
+        let mut found = self.unsent()?;
+        found.retain(|m| {
+            let d = &m.draft;
+            let all = [&d.to, &d.cc, &d.bcc, &d.subject, &d.body].map(|t| t.to_lowercase());
+            let starts = |word: &String| {
+                all.iter().any(|t| {
+                    t.match_indices(word.as_str())
+                        .any(|(n, _)| !t[..n].ends_with(char::is_alphanumeric))
+                })
+            };
+            !wanted.is_empty() && wanted.iter().all(starts)
+        });
+        Ok(found)
+    }
+
+    /// The folder a conversation is mainly in, leaving out trash and spam: the inbox if it's
+    /// there.
     pub fn home(&self, account: &str, thread: &str) -> Result<Option<Folder>> {
         let id: Option<i64> = self
             .db
             .query_row(
-                "SELECT f.id FROM shown s JOIN folders f ON f.id = s.folder
-                 JOIN messages m ON m.id = s.message
-                 WHERE m.account = ?1 AND m.thread = ?2 AND f.role NOT IN ('trash', 'junk')
-                 ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'other' THEN 1
-                                      WHEN 'archive' THEN 2 ELSE 3 END, m.date DESC LIMIT 1",
+                &format!(
+                    "SELECT f.id FROM shown s JOIN folders f ON f.id = s.folder
+                     JOIN messages m ON m.id = s.message
+                     WHERE m.account = ?1 AND m.thread = ?2 AND f.role NOT IN ('trash', 'junk')
+                     ORDER BY {MAIN_FIRST} LIMIT 1"
+                ),
                 params![account, thread],
                 |r| r.get(0),
             )
@@ -785,6 +827,8 @@ impl Store {
             .flatten())
     }
 
+    /// Everything in a conversation, oldest first. Deleted mail and spam only show up when
+    /// looking in those folders.
     pub fn thread(&self, account: &str, thread: &str, view: View) -> Result<Vec<StoredMessage>> {
         Ok(self
             .db
@@ -1723,9 +1767,9 @@ mod tests {
         mail(&mut s, f[2], 3, "Subject: receipt\r\n\r\nthrown away");
         let find = |s: &Store, text: &str| -> Vec<String> {
             let found = s.search(text).unwrap();
-            found.into_iter().map(|t| t.thread).collect()
+            found.into_iter().map(|(t, _)| t.thread).collect()
         };
-        assert_eq!(find(&s, "receipt"), ["t2", "t1"]);
+        assert_eq!(find(&s, "receipt"), ["t3", "t2", "t1"]);
         assert_eq!(find(&s, "cafe rec"), ["t1"]);
         assert_eq!(find(&s, "zoe@shop.example"), ["t1"]);
         assert_eq!(find(&s, "12.50"), ["t1"]);
@@ -1739,13 +1783,27 @@ mod tests {
             "NEAR(",
             "receipt nothere",
         ] {
-            let expect = if odd == "(receipt" { 2 } else { 0 };
+            let expect = if odd == "(receipt" { 3 } else { 0 };
             assert_eq!(find(&s, odd).len(), expect, "{odd}");
         }
         let home = |s: &Store, t| s.home(ANN, t).unwrap().map(|f| f.role);
         assert_eq!(home(&s, "t1"), Some(Role::Inbox));
         assert_eq!(home(&s, "t2"), Some(Role::Archive));
         assert_eq!(home(&s, "t3"), None);
+        // Each result says where it is: the inbox before the archive, and trash only if it must.
+        let place = |s: &Store, text: &str| {
+            let (thread, id) = s.search(text).unwrap().remove(0);
+            (f.iter().position(|f| *f == id).unwrap(), thread.count)
+        };
+        assert_eq!(place(&s, "cafe"), (0, 1));
+        assert_eq!(place(&s, "bob"), (1, 1));
+        assert_eq!(place(&s, "thrown"), (2, 1));
+        let mut draft = Draft::default();
+        (draft.to, draft.body) = ("zoe@shop.example".into(), "About the CAFÉ".into());
+        s.save_draft(None, ANN, &draft).unwrap();
+        for (text, count) in [("shop café", 1), ("afé", 0), ("shop bob", 0), ("", 0)] {
+            assert_eq!(s.search_unsent(text).unwrap().len(), count, "{text}");
+        }
         let new = s.arrived(f[1], 2).unwrap();
         assert_eq!((new.len(), new[0].subject.as_str()), (1, "Hi"));
 

@@ -7,6 +7,7 @@ mod list;
 mod preferences;
 mod reader;
 mod search;
+mod select;
 mod setup;
 mod sidebar;
 mod web;
@@ -32,6 +33,7 @@ const CSS: &str = "
 .account-3 { background: @red_3; }
 .reader-text { background: none; }
 .sender-menu > button { padding: 2px 8px; margin-left: -8px; min-height: 0; }
+.place { padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.08); }
 .dragged { padding: 6px 12px; }
 .field { min-height: 42px; }
 .field entry { outline: none; padding: 0 2px; }
@@ -89,20 +91,22 @@ fn main() {
         app.set_accels_for_action("win.shortcuts", &["<Control>question"]);
         app.set_accels_for_action("app.quit", &["<Control>q"]);
         let weak = app.downgrade();
-        let quit = move || {
+        let quit = move |ask: bool| {
             let Some(app) = weak.upgrade() else { return };
+            let action = if ask { "win.quit" } else { "win.quit-now" };
             match main_window(&app) {
-                Some(main) => drop(WidgetExt::activate_action(&main, "win.quit", None)),
+                Some(main) => drop(WidgetExt::activate_action(&main, action, None)),
                 None => app.quit(),
             }
         };
         let action = gio::SimpleAction::new("quit", None);
         let on_action = quit.clone();
-        action.connect_activate(move |_, _| on_action());
+        action.connect_activate(move |_, _| on_action(true));
         app.add_action(&action);
-        // Logging out: finish properly, so nothing is cut off half-way.
+        // Logging out: finish properly, so nothing is cut off half-way. There's no time for
+        // questions, so drafts are saved.
         glib_unix::unix_signal_add_local(libc::SIGTERM, move || {
-            quit();
+            quit(false);
             glib::ControlFlow::Continue
         });
     });

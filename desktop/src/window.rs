@@ -16,10 +16,11 @@ use satchel_core::store::{Folder, Outgoing, OutgoingState, Role, Store, Target, 
 use crate::actions::Answer;
 use crate::background;
 use crate::compose::Composer;
-use crate::list::{Item, List};
+use crate::list::{Item, List, Place};
 use crate::preferences::{self, Shared};
 use crate::reader::Reader;
 use crate::search::Search;
+use crate::select::Select;
 use crate::setup;
 use crate::sidebar::{self, Choice, Sidebar};
 
@@ -35,7 +36,10 @@ pub struct App {
     pub quitting: Cell<bool>,
     /// Whether the desktop reads the text of notifications as markup.
     pub notes_have_markup: Cell<bool>,
+    /// Closing was put off to ask about a draft, and goes on once that's answered.
+    pub leaving: Cell<bool>,
     pub search: Search,
+    pub select: Select,
     /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
     pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
@@ -52,7 +56,7 @@ pub struct App {
     pub toasts: adw::ToastOverlay,
     /// The message offering to undo the last move.
     pub undo: RefCell<Option<adw::Toast>>,
-    list_page: adw::NavigationPage,
+    pub list_page: adw::NavigationPage,
     list_stack: gtk::Stack,
     empty: adw::StatusPage,
     banner: adw::Banner,
@@ -93,7 +97,10 @@ pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<R
                     Choice::Drop(dragged, id) => {
                         // Dropped on the folder it's already in: nothing to do.
                         if this.view_for(&dragged.account, &dragged.thread) != View::Folder(id) {
-                            this.move_thread(&dragged.account, &dragged.thread, Target::Folder(id));
+                            this.move_threads(
+                                &[(dragged.account, dragged.thread)],
+                                Target::Folder(id),
+                            );
                         }
                     }
                 }
@@ -225,6 +232,8 @@ fn build(
             .action_target(&"".to_variant())
             .build(),
     );
+    let select = Select::new();
+    header.pack_start(&select.toggle);
     let search = Search::new();
     let toggle = gtk::ToggleButton::builder()
         .icon_name("satchel-search-symbolic")
@@ -241,6 +250,7 @@ fn build(
     list_view.add_top_bar(&search.bar);
     list_view.add_top_bar(&banner);
     list_view.add_bottom_bar(&search.server);
+    list_view.add_bottom_bar(&select.bar);
     let list_page = adw::NavigationPage::new(&list_view, "All Inboxes");
 
     let reader = Reader::new(store.clone(), preferences.clone());
@@ -294,7 +304,9 @@ fn build(
         stays: Cell::new(!demo),
         quitting: Cell::default(),
         notes_have_markup: Cell::default(),
+        leaving: Cell::default(),
         search,
+        select,
         store,
         view: Cell::new(View::All(Role::Inbox)),
         status: RefCell::default(),
@@ -345,6 +357,10 @@ impl App {
         action("search", App::start_search);
         action("shortcuts", App::show_shortcuts);
         action("quit", App::quit);
+        action("quit-now", App::quit_now);
+        action("select", App::toggle_selecting);
+        action("select-all", App::select_all);
+        action("mark-read", |this| this.mark_chosen(true));
         action("preferences", |this| preferences::open(this, false));
         action("reply", |this| this.answer(Answer::Reply));
         action("reply-all", |this| this.answer(Answer::ReplyAll));
@@ -369,12 +385,13 @@ impl App {
             this.change_preferences(|p| p.trust(sender));
             this.reader.load_images();
         });
-        action("archive", |this| this.move_open(Target::Archive));
-        action("delete", |this| this.move_open(Target::Trash));
-        action("mark-unread", App::mark_unread);
+        action("archive", |this| this.move_chosen(Target::Archive));
+        action("delete", |this| this.move_chosen(Target::Trash));
+        action("mark-unread", |this| this.mark_chosen(false));
         action("new-folder", |this| this.new_folder(None, None));
         self.connect_actions();
         self.connect_search();
+        self.connect_select();
         self.connect_keys();
         self.connect_notifications();
         let weak = Rc::downgrade(self);
@@ -441,6 +458,7 @@ impl App {
 
     pub fn show_view(self: &Rc<Self>, view: View) {
         self.view.set(view);
+        self.stop_selecting();
         self.search.bar.set_search_mode(false);
         if self.outer.is_collapsed() {
             self.outer.set_show_sidebar(false);
@@ -500,7 +518,6 @@ impl App {
         let view = self.view.get();
         let current = find(view);
         let search = self.search.text();
-        self.allow_actions(current);
         self.list_page
             .set_title(current.map_or(sidebar::title(view), |f| &f.title));
         let role = match view {
@@ -517,22 +534,30 @@ impl App {
             && (matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent);
         let mark = (current.is_none() || search.is_some()) && accounts.len() > 1;
         let unsent_view = view == View::Unsent && search.is_none();
-        let threads = if let Some(text) = &search {
-            self.store.search(text).unwrap_or_default()
-        } else if unsent_view {
-            unsent.iter().map(unsent_row).collect()
-        } else {
-            self.store.threads(view).unwrap_or_default()
+        let item = |thread: Thread, place: Option<Place>| Item {
+            marker: accounts.iter().position(|a| mark && *a == thread.account),
+            thread,
+            outgoing: match &place {
+                None => outgoing,
+                Some(place) => {
+                    let sent = |f: &&&Folder| matches!(f.role, Role::Sent | Role::Drafts);
+                    place.view == View::Unsent
+                        || all.iter().filter(sent).any(|f| place.view.includes(f))
+                }
+            },
+            movable: !unsent_view && place.as_ref().is_none_or(|p| p.view != View::Unsent),
+            place,
         };
-        let items: Vec<Item> = threads
-            .into_iter()
-            .map(|thread| Item {
-                marker: accounts.iter().position(|a| mark && *a == thread.account),
-                thread,
-                outgoing,
-                movable: !unsent_view,
-            })
-            .collect();
+        let items: Vec<Item> = if let Some(text) = &search {
+            let found = self.results(text).into_iter();
+            found.map(|(t, place)| item(t, Some(place))).collect()
+        } else if unsent_view {
+            unsent.iter().map(|m| item(unsent_row(m), None)).collect()
+        } else {
+            let threads = self.store.threads(view).unwrap_or_default();
+            threads.into_iter().map(|t| item(t, None)).collect()
+        };
+        self.select.toggle.set_sensitive(!unsent_view);
 
         self.updating.set(true);
         let empty = items.is_empty();
@@ -541,6 +566,7 @@ impl App {
             self.list.select(account, thread);
         }
         self.updating.set(false);
+        self.allow_actions(current);
         self.list_stack
             .set_visible_child_name(if empty { "empty" } else { "list" });
         self.show_empty(accounts.is_empty(), search.is_some());
@@ -557,6 +583,7 @@ impl App {
                 self.panes.set_show_content(false);
             }
         }
+        self.show_ticked();
         let shown = (folders, unsent.len() as u32, combined);
         self.sidebar.set(shown, view);
     }
@@ -596,7 +623,8 @@ impl App {
             }
             return;
         };
-        if self.view.get() == View::Unsent && self.search.text().is_none() {
+        let view = self.view_for(&thread.account, &thread.thread);
+        if view == View::Unsent {
             // These open in a window of their own.
             if let Ok(id) = thread.thread.parse() {
                 let weak = Rc::downgrade(self);
@@ -611,7 +639,6 @@ impl App {
         }
         self.open
             .replace(Some((thread.account.clone(), thread.thread.clone())));
-        let view = self.view_for(&thread.account, &thread.thread);
         self.reader.show(&thread.account, &thread.thread, view);
         self.panes.set_show_content(true);
         if self.search.text().is_some() {
@@ -734,7 +761,7 @@ impl App {
 }
 
 /// A draft or unsent message, as a line in the list.
-fn unsent_row(message: &Outgoing) -> Thread {
+pub fn unsent_row(message: &Outgoing) -> Thread {
     let state = match message.state {
         OutgoingState::Draft => "Draft",
         OutgoingState::Queued => "Waiting to send",
@@ -792,17 +819,18 @@ fn debug_run(app: &Rc<App>, started: Instant) {
                 }
             }
         }
-        Ok("reply") => app.answer(Answer::ReplyAll),
-        Ok("forward") => {
+        Ok(what @ ("reply" | "forward" | "suggest")) => {
             // Once the main window is up, or it may cover this one, and covered windows aren't drawn.
-            let weak = Rc::downgrade(app);
+            let (weak, what) = (Rc::downgrade(app), what.to_owned());
             glib::timeout_add_local_once(Duration::from_millis(800), move || {
-                if let Some(app) = weak.upgrade() {
-                    app.answer(Answer::Forward);
+                let Some(app) = weak.upgrade() else { return };
+                match what.as_str() {
+                    "reply" => app.answer(Answer::ReplyAll),
+                    "forward" => app.answer(Answer::Forward),
+                    _ => app.compose_link(""),
                 }
             });
         }
-        Ok("suggest") => app.compose_link(""),
         Ok("notify") => app.announce(&[satchel_core::store::Arrival {
             account: "ann@example.org".into(),
             thread: "t".into(),
@@ -810,7 +838,26 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             subject: "Seeds <i>& bulbs</i>".into(),
             preview: String::new(),
         }]),
-        Ok("search") => app.search_for("agree"),
+        Ok("search") => app.search_for("seed"),
+        Ok("select") => {
+            app.toggle_selecting();
+            for n in [0, 2, 3] {
+                app.list.tick(n);
+            }
+            app.show_ticked();
+        }
+        Ok("closing") => {
+            let weak = Rc::downgrade(app);
+            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                let Some(app) = weak.upgrade() else { return };
+                app.compose_link("mailto:bob@example.com?subject=Saturday");
+                let composer = app.composers.borrow()[0].clone();
+                composer.body.buffer().set_text("Shall we meet at nine?");
+                glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                    composer.window.close();
+                });
+            });
+        }
         Ok("shortcuts") => app.show_shortcuts(),
         Ok(menu @ ("move" | "sender" | "trust")) => {
             let (weak, menu) = (Rc::downgrade(app), menu.to_owned());

@@ -1,9 +1,24 @@
 //! The message list: one row per conversation.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use satchel_core::store::Thread;
+use satchel_core::store::{Thread, View};
+
+/// A conversation, as `(account, thread)`.
+pub type Key = (String, String);
+
+/// Where a search result is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub view: View,
+    pub title: String,
+    pub icon: &'static str,
+}
 
 /// What a row shows, beyond the conversation itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,8 +28,9 @@ pub struct Item {
     pub marker: Option<usize>,
     /// In Sent and Drafts, who it's to matters more than who it's from.
     pub outgoing: bool,
-    /// Whether it can be dragged to a folder.
+    /// Whether it can be ticked, or dragged to a folder. Drafts can't.
     pub movable: bool,
+    pub place: Option<Place>,
 }
 
 /// A conversation being dragged to a folder.
@@ -29,6 +45,12 @@ mod imp {
 
     #[derive(Default)]
     pub struct Row {
+        /// Only a picture of the choice: clicking anywhere on the row changes it.
+        pub tick: gtk::CheckButton,
+        pub place: gtk::Box,
+        pub place_icon: gtk::Image,
+        pub place_title: gtk::Label,
+        pub key: std::cell::RefCell<Option<Key>>,
         pub dot: gtk::Box,
         pub from: gtk::Label,
         pub count: gtk::Label,
@@ -51,9 +73,18 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let row = self.obj();
-            row.set_orientation(gtk::Orientation::Vertical);
-            row.set_spacing(2);
+            row.set_spacing(10);
             row.add_css_class("thread");
+            self.tick.set_can_target(false);
+            self.tick.set_focusable(false);
+            self.tick.set_valign(gtk::Align::Center);
+            self.place_icon.set_pixel_size(12);
+            self.place_title.set_ellipsize(pango::EllipsizeMode::End);
+            self.place_title.set_max_width_chars(14);
+            self.place.set_spacing(4);
+            self.place.set_css_classes(&["caption", "place"]);
+            self.place.append(&self.place_icon);
+            self.place.append(&self.place_title);
             for label in [&self.from, &self.subject, &self.preview] {
                 label.set_xalign(0.0);
                 label.set_ellipsize(pango::EllipsizeMode::End);
@@ -82,10 +113,15 @@ mod imp {
             top.append(&self.date);
             let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             bottom.append(&self.preview);
+            bottom.append(&self.place);
             bottom.append(&self.account);
-            row.append(&top);
-            row.append(&self.subject);
-            row.append(&bottom);
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            content.set_hexpand(true);
+            content.append(&top);
+            content.append(&self.subject);
+            content.append(&bottom);
+            row.append(&self.tick);
+            row.append(&content);
             row.add_controller(drag_source(&row));
         }
     }
@@ -106,7 +142,11 @@ fn drag_source(row: &Row) -> gtk::DragSource {
         .build();
     let weak = row.downgrade();
     source.connect_prepare(move |_, _, _| {
-        let dragged = weak.upgrade()?.imp().dragged.borrow().clone()?;
+        let row = weak.upgrade()?;
+        if row.imp().tick.is_visible() {
+            return None;
+        }
+        let dragged = row.imp().dragged.borrow().clone()?;
         let value = glib::BoxedAnyObject::new(dragged).to_value();
         Some(gdk::ContentProvider::for_value(&value))
     });
@@ -128,12 +168,29 @@ fn drag_source(row: &Row) -> gtk::DragSource {
 }
 
 impl Row {
+    fn show_tick(&self, ticked: Option<&HashSet<Key>>) {
+        let w = self.imp();
+        let movable = w.dragged.borrow().is_some();
+        w.tick.set_visible(ticked.is_some());
+        w.tick.set_sensitive(movable);
+        w.tick.set_active(
+            ticked.is_some_and(|t| w.key.borrow().as_ref().is_some_and(|k| t.contains(k))),
+        );
+    }
+
     fn show(&self, item: &Item) {
         let (w, t) = (self.imp(), &item.thread);
         w.dragged.replace(item.movable.then(|| Dragged {
             account: t.account.clone(),
             thread: t.thread.clone(),
         }));
+        w.key.replace(Some((t.account.clone(), t.thread.clone())));
+        w.place.set_visible(item.place.is_some());
+        if let Some(place) = &item.place {
+            w.place_icon.set_icon_name(Some(place.icon));
+            w.place_title.set_text(&place.title);
+            w.place.set_tooltip_text(Some(&place.title));
+        }
         let who = if item.outgoing && !t.recipients.is_empty() {
             format!("To: {}", t.recipients)
         } else {
@@ -197,6 +254,9 @@ pub struct List {
     pub view: gtk::ListView,
     pub selection: gtk::SingleSelection,
     model: gio::ListStore,
+    /// What's ticked, while ticking.
+    ticked: Rc<RefCell<Option<HashSet<Key>>>>,
+    rows: Rc<RefCell<Vec<glib::WeakRef<Row>>>>,
 }
 
 impl List {
@@ -208,12 +268,20 @@ impl List {
             .can_unselect(true)
             .build();
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        let ticked: Rc<RefCell<Option<HashSet<Key>>>> = Rc::default();
+        let rows: Rc<RefCell<Vec<glib::WeakRef<Row>>>> = Rc::default();
+        let made = rows.clone();
+        factory.connect_setup(move |_, item| {
             if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                item.set_child(Some(&glib::Object::new::<Row>()));
+                let row = glib::Object::new::<Row>();
+                let mut made = made.borrow_mut();
+                made.retain(|r| r.upgrade().is_some());
+                made.push(row.downgrade());
+                item.set_child(Some(&row));
             }
         });
-        factory.connect_bind(|_, item| {
+        let now = ticked.clone();
+        factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
@@ -222,6 +290,7 @@ impl List {
                 item.item().and_downcast::<glib::BoxedAnyObject>(),
             ) {
                 row.show(&data.borrow::<Item>());
+                row.show_tick(now.borrow().as_ref());
             }
         });
         let view = gtk::ListView::builder()
@@ -233,6 +302,8 @@ impl List {
             view,
             selection,
             model,
+            ticked,
+            rows,
         }
     }
 
@@ -269,6 +340,79 @@ impl List {
         if removed > 0 || !changed.is_empty() {
             self.model.splice(start as u32, removed as u32, &changed);
         }
+        // What has gone from the list mustn't stay ticked where nobody can see it.
+        if let Some(ticked) = &mut *self.ticked.borrow_mut() {
+            let listed: HashSet<Key> = self.tickable().into_iter().collect();
+            ticked.retain(|k| listed.contains(k));
+        }
+    }
+
+    fn tickable(&self) -> Vec<Key> {
+        let items = (0..self.len()).filter_map(|n| self.get(n));
+        items
+            .filter(|i| i.movable)
+            .map(|i| (i.thread.account, i.thread.thread))
+            .collect()
+    }
+
+    /// Starts or stops ticking. Meanwhile, clicking a row doesn't open it.
+    pub fn set_ticking(&self, on: bool) {
+        if on == self.ticked.borrow().is_some() {
+            return;
+        }
+        self.ticked.replace(on.then(HashSet::new));
+        // Another model takes the list back to the top.
+        let place = self.view.vadjustment().map(|a| (a.value(), a));
+        if on {
+            let model = gtk::NoSelection::new(Some(self.model.clone()));
+            self.view.set_model(Some(&model));
+        } else {
+            self.view.set_model(Some(&self.selection));
+        }
+        self.view.set_single_click_activate(on);
+        if let Some((value, adjustment)) = place {
+            glib::idle_add_local_once(move || adjustment.set_value(value));
+        }
+        self.show_ticks();
+    }
+
+    fn show_ticks(&self) {
+        let ticked = self.ticked.borrow();
+        for row in self.rows.borrow().iter().filter_map(|r| r.upgrade()) {
+            row.show_tick(ticked.as_ref());
+        }
+    }
+
+    /// What's ticked, in the order listed. `None` when not ticking.
+    pub fn ticked(&self) -> Option<Vec<Key>> {
+        let ticked = self.ticked.borrow();
+        let ticked = ticked.as_ref()?;
+        let mut keys = self.tickable();
+        keys.retain(|k| ticked.contains(k));
+        Some(keys)
+    }
+
+    /// Ticks a row, or unticks it.
+    pub fn tick(&self, position: u32) {
+        let Some(item) = self.get(position).filter(|i| i.movable) else {
+            return;
+        };
+        if let Some(ticked) = &mut *self.ticked.borrow_mut() {
+            let key = (item.thread.account, item.thread.thread);
+            if !ticked.remove(&key) {
+                ticked.insert(key);
+            }
+        }
+        self.show_ticks();
+    }
+
+    /// Ticks every row, or none if they all are.
+    pub fn tick_all(&self) {
+        let all: HashSet<Key> = self.tickable().into_iter().collect();
+        if let Some(ticked) = &mut *self.ticked.borrow_mut() {
+            *ticked = if *ticked == all { HashSet::new() } else { all };
+        }
+        self.show_ticks();
     }
 
     pub fn scroll_to(&self, position: u32) {

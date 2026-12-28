@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the tests that need a display, off-screen. Run inside `nix develop`.
-# With a folder as argument, also saves screenshots of invented mail there.
+# With a folder as argument, also saves screenshots of invented mail there. ONLY=name runs just the
+# tests with that in their name.
 set -eu
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
@@ -55,6 +56,7 @@ shots() { # which display; in each, shots that change what others show come last
       shot thread 1100x760 0
       shot move 1100x760 0 SATCHEL_SHOW=move
       shot sender 1100x760 0 SATCHEL_SHOW=sender
+      shot select 1100x760 9999 SATCHEL_SHOW=select
       shot shortcuts 1100x760 9999 SATCHEL_SHOW=shortcuts
       shot not-found 1100x760 9999 SATCHEL_SHOW=not-found
       shot reply 1100x760 0 SATCHEL_SHOW=reply
@@ -73,6 +75,8 @@ shots() { # which display; in each, shots that change what others show come last
       ;;
     three)
       shot narrow 420x720 9999
+      shot select-narrow 420x720 9999 SATCHEL_SHOW=select
+      shot closing 1100x760 9999 SATCHEL_SHOW=closing
       shot preferences 1100x760 9999 SATCHEL_SHOW=preferences
       shot accounts 1100x760 9999 SATCHEL_SHOW=accounts
       shot suggest 1100x760 9999 SATCHEL_SHOW=suggest
@@ -94,7 +98,7 @@ fi
 export WAYLAND_DISPLAY=test
 cargo run -q -p satchel-core --example demo -- "$tmp/test" 20
 status=0
-SATCHEL_DATA="$tmp/test" cargo test -p satchel -- --include-ignored > "$tmp/tests.log" 2>&1 || status=$?
+SATCHEL_DATA="$tmp/test" cargo test -p satchel -- --include-ignored ${ONLY:-} > "$tmp/tests.log" 2>&1 || status=$?
 for lane in $lanes; do wait "$lane"; done
 cat "$tmp/tests.log"
 # WebKitGTK 2.54 sometimes aborts while the test program exits, after every test has passed. The
