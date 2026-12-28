@@ -171,6 +171,26 @@ impl Role {
             .1
     }
 
+    /// On Gmail, archiving from a label would quietly remove the label, so it's only for inboxes.
+    pub fn can_archive(self) -> bool {
+        self == Role::Inbox
+    }
+
+    /// Deleting means moving to the trash, so there's nowhere to go from there.
+    pub fn can_delete(self) -> bool {
+        self != Role::Trash
+    }
+
+    /// Whether its mail can be marked as spam.
+    pub fn can_be_spam(self) -> bool {
+        matches!(self, Role::Inbox | Role::Archive | Role::Other)
+    }
+
+    /// Whether mail can be moved here by hand. Drafts and Sent hold what you wrote.
+    pub fn takes_mail(self) -> bool {
+        !matches!(self, Role::Drafts | Role::Sent)
+    }
+
     fn from_id(id: &str) -> Self {
         Self::ALL
             .iter()

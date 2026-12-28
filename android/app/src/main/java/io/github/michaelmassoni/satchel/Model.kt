@@ -1,6 +1,7 @@
 package io.github.michaelmassoni.satchel
 
 import android.app.Application
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -18,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.satchel_ffi.AccountInfo
+import uniffi.satchel_ffi.Action
 import uniffi.satchel_ffi.Body
 import uniffi.satchel_ffi.Folder
 import uniffi.satchel_ffi.Kind
@@ -41,6 +44,17 @@ data class Opened(
     val body: Body? = null,
 )
 
+/** Something that can still be undone. */
+data class Done(val id: ULong, val title: String)
+
+/** A conversation waiting for a folder to be chosen. */
+data class Moving(
+    val account: String,
+    val thread: String,
+    val place: Place,
+    val folders: List<Folder>,
+)
+
 /** What's on screen. Everything slow happens in the core, off the main thread. */
 class Model(application: Application) : AndroidViewModel(application) {
     val app = application as SatchelApp
@@ -59,6 +73,15 @@ class Model(application: Application) : AndroidViewModel(application) {
     var refreshing by mutableStateOf(false)
         private set
     var opened by mutableStateOf<Opened?>(null)
+        private set
+    var done by mutableStateOf<Done?>(null)
+        private set
+    var moving by mutableStateOf<Moving?>(null)
+
+    private val choices = application.getSharedPreferences("choices", Context.MODE_PRIVATE)
+    var swipeRight by mutableStateOf(savedSwipe("swipe-right", Swipe.MOVE))
+        private set
+    var swipeLeft by mutableStateOf(savedSwipe("swipe-left", Swipe.ARCHIVE))
         private set
     private var most by mutableIntStateOf(PAGE)
 
@@ -121,6 +144,20 @@ class Model(application: Application) : AndroidViewModel(application) {
             io { it.open(next) }
             reload(it)
         }
+    }
+
+    private fun savedSwipe(key: String, usual: Swipe) =
+        Swipe.entries.find { it.name == choices.getString(key, null) } ?: usual
+
+    fun setSwipe(right: Boolean, swipe: Swipe) {
+        if (right) swipeRight = swipe else swipeLeft = swipe
+        choices.edit().putString(if (right) "swipe-right" else "swipe-left", swipe.name).apply()
+    }
+
+    /** What kind of folder a place shows. */
+    fun kindOf(of: Place): Kind = when (of) {
+        is Place.All -> of.kind
+        is Place.Folder -> folders.find { it.id == of.id }?.kind ?: Kind.OTHER
     }
 
     fun title(of: Place = place): String = when (of) {
@@ -206,6 +243,61 @@ class Model(application: Application) : AndroidViewModel(application) {
             io { it.setUnread(now.account, now.thread, now.place, true) }
             reload(it)
         }
+    }
+
+    /**
+     * Moves a conversation out of a place, and offers Undo. True if it's gone from there. Finishes
+     * even if the row that asked is gone by then.
+     */
+    suspend fun act(account: String, thread: String, from: Place, action: Action): Boolean {
+        val mail = app.mail.value ?: return false
+        return viewModelScope.async {
+            val id = io { mail.act(account, thread, from, action) } ?: return@async false
+            app.dismiss(account, thread)
+            if (opened?.let { it.account == account && it.thread == thread } == true) opened = null
+            done = Done(id, describe(action))
+            reload(mail)
+            true
+        }.await()
+    }
+
+    fun actLater(account: String, thread: String, from: Place, action: Action) {
+        viewModelScope.launch { act(account, thread, from, action) }
+    }
+
+    private fun describe(action: Action) = when (action) {
+        is Action.Archive -> "Archived"
+        is Action.Delete -> "Moved to Trash"
+        is Action.Spam -> "Marked as spam"
+        is Action.NotSpam -> "Moved to Inbox"
+        is Action.Move -> "Moved to ${folders.find { it.id == action.folder }?.title ?: "folder"}"
+    }
+
+    fun undo(what: Done) = withMail {
+        val undone = io { it.undo(what.id) } ?: return@withMail
+        if (done == what) done = null
+        if (!undone) say("It's too late to undo that")
+        reload(it)
+    }
+
+    /** Ends the chance to undo. Also called when leaving the app, so nothing is left waiting. */
+    fun settle(what: Done? = done) {
+        if (what == null) return
+        if (done == what) done = null
+        val mail = app.mail.value ?: return
+        // Not tied to this screen, which may be on its way out.
+        app.background.execute { runCatching { mail.settle(what.id) } }
+    }
+
+    fun chooseFolder(account: String, thread: String, from: Place) = withMail {
+        val folders = io { it.destinations(account, from) } ?: return@withMail
+        moving = Moving(account, thread, from, folders)
+    }
+
+    fun setUnread(account: String, thread: String, from: Place, unread: Boolean) = withMail {
+        io { it.setUnread(account, thread, from, unread) }
+        if (!unread) app.dismiss(account, thread)
+        reload(it)
     }
 
     fun close() {

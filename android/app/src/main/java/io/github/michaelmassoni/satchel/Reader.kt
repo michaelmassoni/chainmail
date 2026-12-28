@@ -56,10 +56,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import uniffi.satchel_ffi.Action
 import uniffi.satchel_ffi.Attachment
 import uniffi.satchel_ffi.Body
 import uniffi.satchel_ffi.Message
 import uniffi.satchel_ffi.Piece
+import uniffi.satchel_ffi.allowed
 
 /** Earlier messages beyond this many are folded away until asked for. */
 private const val EARLIER = 3
@@ -79,9 +81,7 @@ fun Reader(model: Model, opened: Opened) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = model::markUnread) {
-                        Icon(painterResource(R.drawable.lu_unread), "Mark as unread")
-                    }
+                    ReaderActions(model, opened)
                 },
                 scrollBehavior = bar,
             )
@@ -114,6 +114,48 @@ fun Reader(model: Model, opened: Opened) {
                         if (current) opened.body?.let { Contents(model, message, it) }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderActions(model: Model, opened: Opened) {
+    val kind = model.kindOf(opened.place)
+    val allowed = remember(kind) { allowed(kind) }
+    fun act(action: Action) =
+        model.actLater(opened.account, opened.thread, opened.place, action)
+    if (allowed.archive) {
+        IconButton(onClick = { act(Action.Archive) }) {
+            Icon(painterResource(R.drawable.lu_archive), "Archive")
+        }
+    }
+    if (allowed.delete) {
+        IconButton(onClick = { act(Action.Delete) }) {
+            Icon(painterResource(R.drawable.lu_trash), "Delete")
+        }
+    }
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menu = true }) {
+            Icon(painterResource(R.drawable.lu_more), "More")
+        }
+        @Composable
+        fun choice(title: String, icon: Int, run: () -> Unit) = DropdownMenuItem(
+            text = { Text(title) },
+            onClick = { menu = false; run() },
+            leadingIcon = { Icon(painterResource(icon), null, Modifier.size(20.dp)) },
+        )
+        DropdownMenu(menu, { menu = false }) {
+            choice("Move to…", R.drawable.lu_move) {
+                model.chooseFolder(opened.account, opened.thread, opened.place)
+            }
+            choice("Mark as unread", R.drawable.lu_unread, model::markUnread)
+            if (allowed.spam) {
+                choice("Mark as spam", R.drawable.lu_junk) { act(Action.Spam) }
+            }
+            if (allowed.notSpam) {
+                choice("Not spam", R.drawable.lu_inbox) { act(Action.NotSpam) }
             }
         }
     }

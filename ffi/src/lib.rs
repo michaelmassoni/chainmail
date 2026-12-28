@@ -12,7 +12,7 @@ use satchel_core::accounts::{
 use satchel_core::engine::{self, Engine, Event};
 use satchel_core::imap::Imap;
 use satchel_core::keyring::{self, Kind as SecretKind, Vault};
-use satchel_core::store::{Role, Store, View};
+use satchel_core::store::{Role, Store, Target, View};
 use satchel_core::{Error, Secret, autoconfig, message};
 
 uniffi::setup_scaffolding!();
@@ -176,6 +176,14 @@ fn kind_of(role: Role) -> Kind {
         .0
 }
 
+fn role_of(kind: Kind) -> Role {
+    KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .expect("all listed")
+        .1
+}
+
 /// What the list shows: one folder, or one kind of folder across every account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Place {
@@ -186,15 +194,20 @@ pub enum Place {
 impl From<Place> for View {
     fn from(place: Place) -> Self {
         match place {
-            Place::All { kind } => View::All(
-                KINDS
-                    .iter()
-                    .find(|(k, _)| *k == kind)
-                    .expect("all listed")
-                    .1,
-            ),
+            Place::All { kind } => View::All(role_of(kind)),
             Place::Folder { id } => View::Folder(id),
         }
+    }
+}
+
+fn folder(f: satchel_core::store::Folder) -> Folder {
+    Folder {
+        id: f.id,
+        account: f.account,
+        title: f.title,
+        depth: f.depth,
+        kind: kind_of(f.role),
+        unread: f.unread,
     }
 }
 
@@ -207,6 +220,36 @@ pub struct Folder {
     pub depth: u32,
     pub kind: Kind,
     pub unread: u32,
+}
+
+/// Something that takes a conversation out of the place it's in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Action {
+    Archive,
+    Delete,
+    Spam,
+    NotSpam,
+    Move { folder: i64 },
+}
+
+/// Which actions make sense in a kind of folder. Moving always does.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Allowed {
+    pub archive: bool,
+    pub delete: bool,
+    pub spam: bool,
+    pub not_spam: bool,
+}
+
+#[uniffi::export]
+pub fn allowed(kind: Kind) -> Allowed {
+    let role = role_of(kind);
+    Allowed {
+        archive: role.can_archive(),
+        delete: role.can_delete(),
+        spam: role.can_be_spam(),
+        not_spam: role == Role::Junk,
+    }
 }
 
 /// A conversation in the list.
@@ -306,6 +349,8 @@ pub struct Satchel {
     store: Mutex<Store>,
     accounts: Mutex<Vec<Account>>,
     preferences: Mutex<Preferences>,
+    /// The latest action, which may still be undone. Kept locked while it's done or settled.
+    latest: Mutex<u64>,
     /// Accounts the user has to sign in to again.
     waiting: Arc<Mutex<Vec<String>>>,
 }
@@ -349,6 +394,7 @@ impl Satchel {
             engine: Mutex::new(engine),
             accounts: Mutex::new(accounts),
             preferences: Mutex::new(preferences),
+            latest: Mutex::new(0),
             waiting,
         }))
     }
@@ -451,14 +497,7 @@ impl Satchel {
         let store = lock(&self.store);
         let mut all = Vec::new();
         for account in accounts {
-            all.extend(store.folders(&account)?.into_iter().map(|f| Folder {
-                id: f.id,
-                account: f.account,
-                title: f.title,
-                depth: f.depth,
-                kind: kind_of(f.role),
-                unread: f.unread,
-            }));
+            all.extend(store.folders(&account)?.into_iter().map(folder));
         }
         Ok(all)
     }
@@ -601,6 +640,63 @@ impl Satchel {
         Ok(())
     }
 
+    /// Where a conversation could be moved.
+    pub fn destinations(&self, account: String, place: Place) -> Result<Vec<Folder>> {
+        let view = View::from(place);
+        let folders = lock(&self.store).folders(&account)?;
+        let fits = |f: &satchel_core::store::Folder| !view.includes(f) && f.role.takes_mail();
+        Ok(folders.into_iter().filter(fits).map(folder).collect())
+    }
+
+    /// Does something to a conversation here at once. The server isn't told until `settle`, so it
+    /// can be undone until then. Only the latest action can: this settles the one before. Returns
+    /// a number for `undo` and `settle`, or nothing if there was nothing to do.
+    pub fn act(
+        &self,
+        account: String,
+        thread: String,
+        place: Place,
+        action: Action,
+    ) -> Result<Option<u64>> {
+        let target = match action {
+            Action::Archive => Target::Archive,
+            Action::Delete => Target::Trash,
+            Action::Spam => Target::Spam,
+            Action::NotSpam => Target::Inbox,
+            Action::Move { folder } => Target::Folder(folder),
+        };
+        let mut latest = lock(&self.latest);
+        let store = lock(&self.store);
+        store.release()?;
+        *latest += 1;
+        let moved = store.move_thread(&account, &thread, place.into(), target)?;
+        Ok(moved.then_some(*latest))
+    }
+
+    /// False if it's too late.
+    pub fn undo(&self, action: u64) -> Result<bool> {
+        let mut latest = lock(&self.latest);
+        if *latest != action {
+            return Ok(false);
+        }
+        *latest += 1;
+        lock(&self.store).undo()?;
+        Ok(true)
+    }
+
+    /// Ends the chance to undo, and tells the server. Does nothing if something else was done
+    /// since, which has a chance of its own.
+    pub fn settle(&self, action: u64) -> Result<()> {
+        let mut latest = lock(&self.latest);
+        if *latest != action {
+            return Ok(());
+        }
+        *latest += 1;
+        lock(&self.store).release()?;
+        self.check();
+        Ok(())
+    }
+
     /// Whether a notification about it still makes sense.
     pub fn is_unread(&self, account: String, thread: String) -> Result<bool> {
         let inbox = View::All(Role::Inbox);
@@ -683,5 +779,90 @@ fn tell(listener: &dyn Listener, event: Event) {
                 })
                 .collect(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use satchel_core::store::Incoming;
+
+    struct App;
+
+    impl Listener for App {
+        fn changed(&self, _: String) {}
+        fn status(&self, _: String, _: Status) {}
+        fn new_mail(&self, _: Vec<Arrival>) {}
+        fn problem(&self, _: String) {}
+    }
+
+    impl Secrets for App {
+        fn save(&self, _: String, _: String) -> Result<(), Unavailable> {
+            Ok(())
+        }
+        fn load(&self, _: String) -> Result<Option<String>, Unavailable> {
+            Ok(None)
+        }
+        fn forget(&self, _: String) -> Result<(), Unavailable> {
+            Ok(())
+        }
+        fn google_token(&self, _: String, _: Option<String>) -> Result<String, Unavailable> {
+            Err(Unavailable::SignInNeeded)
+        }
+    }
+
+    #[test]
+    fn only_the_latest_action_can_be_undone_or_settled() {
+        let dir = std::env::temp_dir().join(format!("satchel-ffi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.to_str().unwrap().to_owned();
+        let mail = Satchel::new(path, Arc::new(App), Arc::new(App)).unwrap();
+        let ann = "ann@example.org";
+        {
+            let mut store = lock(&mail.store);
+            let new = |name: &str, role| (name.to_owned(), name.to_owned(), role);
+            let folders = [new("Inbox", Role::Inbox), new("Sent", Role::Sent)];
+            store.set_folders(ann, &folders).unwrap();
+            let inbox = store.folders(ann).unwrap()[0].id;
+            for uid in 1..=2 {
+                let raw = format!("From: bob@example.com\r\nMessage-ID: <{uid}@x>\r\n\r\nHi");
+                let message = Incoming {
+                    uid,
+                    key: &uid.to_string(),
+                    thread: None,
+                    date: i64::from(uid),
+                    seen: true,
+                    flagged: false,
+                    meta: &message::meta(raw.as_bytes()),
+                    raw: raw.as_bytes(),
+                };
+                store.add(ann, inbox, &message).unwrap();
+            }
+        }
+        let inbox = Place::All { kind: Kind::Inbox };
+        let listed = || mail.list(inbox, 10).unwrap().conversations;
+        let act = |thread: &str| {
+            let action = Action::Archive;
+            mail.act(ann.into(), thread.into(), inbox, action).unwrap()
+        };
+        let threads: Vec<String> = listed().into_iter().map(|c| c.thread).collect();
+        assert_eq!(threads.len(), 2);
+
+        let first = act(&threads[0]).unwrap();
+        let second = act(&threads[1]).unwrap();
+        assert!(listed().is_empty());
+        // A timer for the first one that fires late mustn't let the second go.
+        mail.settle(first).unwrap();
+        assert!(!mail.undo(first).unwrap());
+        assert!(mail.undo(second).unwrap());
+        assert_eq!(listed()[0].thread, threads[1]);
+        assert_eq!(listed().len(), 1);
+
+        let third = act(&threads[1]).unwrap();
+        mail.settle(third).unwrap();
+        assert!(!mail.undo(third).unwrap());
+        assert!(listed().is_empty());
+        assert_eq!(act(&threads[1]), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

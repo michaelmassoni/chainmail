@@ -69,6 +69,7 @@ import uniffi.satchel_ffi.Conversation
 import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Place
 import uniffi.satchel_ffi.Status
+import uniffi.satchel_ffi.allowed
 
 /** The same colours as on the desktop, one for each account. */
 private val MARKERS = listOf(
@@ -135,8 +136,8 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
         before[0] = first
     }
     val accounts = model.accounts.orEmpty().map { it.address.lowercase() }
-    val folder = (model.place as? Place.Folder)?.let { p -> model.folders.find { it.id == p.id } }
-    val kind = (model.place as? Place.All)?.kind ?: folder?.kind
+    val kind = model.kindOf(model.place)
+    val allowed = remember(kind) { allowed(kind) }
     val outgoing = kind == Kind.SENT || kind == Kind.DRAFTS
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -148,8 +149,28 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
             val marker = accounts.indexOf(c.account)
                 .takeIf { it >= 0 && model.place is Place.All }
                 ?.let { MARKERS[it % MARKERS.size] }
-            ConversationRow(c, outgoing, marker, Modifier.animateItem()) {
-                model.open(c.account, c.thread, c.subject)
+            val offers = Swipe.entries.mapNotNull { offer(it, allowed, c.unread) }
+            SwipeRow(
+                right = offers.find { it.swipe == model.swipeRight },
+                left = offers.find { it.swipe == model.swipeLeft },
+                others = offers,
+                act = { chosen ->
+                    val action = chosen.action
+                    when {
+                        action != null -> model.act(c.account, c.thread, model.place, action)
+                        chosen.swipe == Swipe.MOVE -> {
+                            model.chooseFolder(c.account, c.thread, model.place)
+                            false
+                        }
+                        else -> {
+                            model.setUnread(c.account, c.thread, model.place, !c.unread)
+                            false
+                        }
+                    }
+                },
+                modifier = Modifier.animateItem(),
+            ) {
+                ConversationRow(c, outgoing, marker) { model.open(c.account, c.thread, c.subject) }
             }
         }
         item(key = "end") {
@@ -169,14 +190,13 @@ private fun ConversationRow(
     c: Conversation,
     outgoing: Boolean,
     marker: Color?,
-    modifier: Modifier,
     open: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val weight = if (c.unread) FontWeight.Bold else FontWeight.Normal
     val small = MaterialTheme.typography.bodySmall
     Column(
-        modifier
+        Modifier
             .fillMaxWidth()
             .clickable(onClick = open)
             .semantics { if (c.unread) stateDescription = "Unread" }

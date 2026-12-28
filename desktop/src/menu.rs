@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use satchel_core::store::{Folder, Role, Target, View};
 
-use crate::actions::{Answer, can_be_spam};
+use crate::actions::Answer;
 use crate::list::Key;
 use crate::window::App;
 
@@ -165,24 +165,23 @@ impl App {
             item.set_action_and_target_value(Some("message.move"), Some(&f.id.to_variant()));
             folders.append_item(&item);
         }
-        let moving = section(&[(
-            "Archive",
-            "archive",
-            // On Gmail, archiving from a label would quietly remove the label.
-            roles.iter().all(|r| *r == Role::Inbox),
-        )]);
+        let moving = section(&[("Archive", "archive", roles.iter().all(|r| r.can_archive()))]);
         if folders.n_items() > 0 {
             moving.append_submenu(Some("Move to Folder"), &folders);
         }
         for (label, action, wanted) in [
-            ("Mark as Spam", "spam", can_be_spam as fn(Role) -> bool),
+            (
+                "Mark as Spam",
+                "spam",
+                Role::can_be_spam as fn(Role) -> bool,
+            ),
             ("Not Spam", "not-spam", |r| r == Role::Junk),
         ] {
             if roles.iter().all(|r| wanted(*r)) {
                 moving.append(Some(label), Some(&format!("message.{action}")));
             }
         }
-        if roles.iter().all(|r| *r != Role::Trash) {
+        if roles.iter().all(|r| r.can_delete()) {
             moving.append(Some("Delete"), Some("message.delete"));
         }
         add(moving);
@@ -200,9 +199,7 @@ impl App {
         }
         let views: Vec<View> = keys.iter().map(|(a, t)| self.view_for(a, t)).collect();
         let mut folders = self.store.folders(account).unwrap_or_default();
-        folders.retain(|f| {
-            !views.iter().all(|v| v.includes(f)) && !matches!(f.role, Role::Drafts | Role::Sent)
-        });
+        folders.retain(|f| !views.iter().all(|v| v.includes(f)) && f.role.takes_mail());
         folders
     }
 

@@ -127,4 +127,7 @@
   `<link rel="preconnect">`, which neither covers, so the core turns such tags into comments. JavaScript is always off, and only a tap can open a link.
 - **Attachments** open in another app through a temporary copy, cleared at the next start. Android app
   packages can only be saved.
+- **Swipes** default to "Move to…" on the right and Archive on the left, and can be changed. One that
+  makes no sense in a folder, such as archiving outside an inbox, does nothing there.
+- **Undo** works as on the desktop. Leaving the app tells the server straight away.
 - **The journal** records times and delays, never what a message says.

@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.settle()
+    }
+
     override fun onResume() {
         super.onResume()
         // For when Android refused to start it in the background.
@@ -108,6 +114,8 @@ private fun Screens(model: Model) {
             Screen.MAIL -> {}
         }
     }
+    MoveSheet(model)
+    Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.BottomCenter) { UndoBar(model) }
 }
 
 /** Slides over what's there, and still shows its last content while sliding away. */

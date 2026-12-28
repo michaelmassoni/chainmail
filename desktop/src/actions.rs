@@ -67,10 +67,10 @@ impl App {
         };
         for (name, allowed) in [
             // On Gmail, archiving from a label would quietly remove the label.
-            ("archive", role == Role::Inbox),
+            ("archive", role.can_archive()),
             // Nothing is ever deleted for good.
-            ("delete", role != Role::Trash),
-            ("spam", can_be_spam(role)),
+            ("delete", role.can_delete()),
+            ("spam", role.can_be_spam()),
             ("not-spam", role == Role::Junk),
         ] {
             self.allow(name, allowed);
@@ -692,11 +692,6 @@ impl App {
         let folders = self.folders().into_iter().flat_map(|(_, f)| f);
         folders.into_iter().find(|f| f.id == id).map(|f| f.account)
     }
-}
-
-/// Mail you sent, are writing or have deleted isn't worth reporting.
-pub fn can_be_spam(role: Role) -> bool {
-    matches!(role, Role::Inbox | Role::Archive | Role::Other)
 }
 
 /// A menu that scrolls when there are many folders.

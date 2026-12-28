@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -32,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -91,6 +95,9 @@ fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAI
             Account(model, account, statuses[account.address.lowercase()])
         }
         Line("Add an account", null) { model.screen = Screen.ADD_ACCOUNT }
+        Heading("Swipes")
+        SwipeLine("Swipe right", model.swipeRight) { model.setSwipe(true, it) }
+        SwipeLine("Swipe left", model.swipeLeft) { model.setSwipe(false, it) }
         Heading("Background mail")
         Permissions(Modifier.padding(horizontal = 16.dp))
         Line("Journal", "When mail arrived, and when the connection dropped") {
@@ -113,6 +120,38 @@ private fun Line(title: String, text: String?, go: () -> Unit) = Column(
 ) {
     Text(title)
     text?.let { Dim(it) }
+}
+
+@Composable
+private fun SwipeLine(title: String, now: Swipe, choose: (Swipe) -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    Line(title, now.title) { asking = true }
+    if (!asking) return
+    AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text(title) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                for (swipe in Swipe.entries) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(swipe == now, role = Role.RadioButton) {
+                                asking = false
+                                choose(swipe)
+                            }
+                            .padding(vertical = 12.dp),
+                        Arrangement.spacedBy(16.dp),
+                        Alignment.CenterVertically,
+                    ) {
+                        RadioButton(swipe == now, null)
+                        Text(swipe.title)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable
