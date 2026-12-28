@@ -142,6 +142,18 @@ class Model(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Never recolour formatted mail. */
+    var originalColours by mutableStateOf(choices.getBoolean("original-colours", false))
+        private set
+
+    /** The one message shown in its original colours anyway. */
+    var original by mutableStateOf<Long?>(null)
+
+    fun keepColours(on: Boolean) {
+        originalColours = on
+        choices.edit().putBoolean("original-colours", on).apply()
+    }
+
     private fun savedSwipe(key: String, usual: Swipe) =
         Swipe.entries.find { it.name == choices.getString(key, null) } ?: usual
 
@@ -196,6 +208,7 @@ class Model(application: Application) : AndroidViewModel(application) {
         if (messages.isEmpty()) return@withMail say("That message isn't in the inbox any more")
         screen = Screen.MAIL
         val title = subject ?: ""
+        original = null
         opened = Opened(account, thread, from, title, messages, messages.last().id)
         load(it, messages.last(), images = false)
         markRead(it, account, thread, from)

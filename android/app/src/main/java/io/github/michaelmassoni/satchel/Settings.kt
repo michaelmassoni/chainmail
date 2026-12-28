@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -98,6 +100,23 @@ fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAI
         Heading("Swipes")
         SwipeLine("Swipe right", model.swipeRight) { model.setSwipe(true, it) }
         SwipeLine("Swipe left", model.swipeLeft) { model.setSwipe(false, it) }
+        if (canDarken) {
+            Heading("Dark mode")
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(model.originalColours, role = Role.Switch) { model.keepColours(it) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                Arrangement.spacedBy(16.dp),
+                Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep original colours")
+                    Dim("Show formatted mail as it was designed, even in dark mode")
+                }
+                Switch(model.originalColours, null)
+            }
+        }
         Heading("Background mail")
         Permissions(Modifier.padding(horizontal = 16.dp))
         Line("Journal", "When mail arrived, and when the connection dropped") {

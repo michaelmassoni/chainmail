@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.ContextThemeWrapper
 import android.view.ViewGroup.LayoutParams
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -31,12 +33,12 @@ import androidx.compose.ui.viewinterop.AndroidView
  * styles and images. Separately, the view has no network unless `images` is set.
  */
 @Composable
-fun Page(html: String, images: Boolean) {
+fun Page(html: String, images: Boolean, dark: Boolean) {
     val context = LocalContext.current
     var held by remember { mutableStateOf<String?>(null) }
-    key(html) {
+    key(html, dark) {
         AndroidView(
-            factory = { view(it, images) { link -> held = link }.apply { show(html) } },
+            factory = { view(it, images, dark) { link -> held = link }.apply { show(html) } },
             modifier = Modifier.fillMaxWidth(),
             onRelease = WebView::destroy,
         )
@@ -60,10 +62,28 @@ fun Page(html: String, images: Boolean) {
     }
 }
 
+/** Android can recolour pages itself, from version 13. */
+val canDarken = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+/** What white becomes when it does. */
+const val DARK = 0xFF121212.toInt()
+
+/** The web view only recolours pages if its theme is dark, and otherwise leaves them alone. */
+private fun themed(context: Context, dark: Boolean) = ContextThemeWrapper(
+    context,
+    if (dark) android.R.style.Theme_Material_NoActionBar
+    else android.R.style.Theme_Material_Light_NoActionBar,
+)
+
 fun WebView.show(html: String) = loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
 
 @SuppressLint("ClickableViewAccessibility")
-fun view(context: Context, images: Boolean, hold: (String) -> Unit) = WebView(context).apply {
+fun view(
+    context: Context,
+    images: Boolean,
+    dark: Boolean,
+    hold: (String) -> Unit,
+) = WebView(themed(context, dark)).apply {
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
     isVerticalScrollBarEnabled = false
     settings.apply {
@@ -80,7 +100,9 @@ fun view(context: Context, images: Boolean, hold: (String) -> Unit) = WebView(co
         loadWithOverviewMode = true
         builtInZoomControls = true
         displayZoomControls = false
+        if (canDarken) isAlgorithmicDarkeningAllowed = dark
     }
+    if (dark) setBackgroundColor(DARK)
     android.webkit.CookieManager.getInstance().setAcceptCookie(false)
     webViewClient = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =

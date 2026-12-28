@@ -4,6 +4,7 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -151,6 +152,13 @@ private fun ReaderActions(model: Model, opened: Opened) {
                 model.chooseFolder(opened.account, opened.thread, opened.place)
             }
             choice("Mark as unread", R.drawable.lu_unread, model::markUnread)
+            if (opened.body?.page != null && darkens(model)) {
+                val original = model.original == opened.current
+                val title = if (original) "Show dark colours" else "Show original colours"
+                choice(title, R.drawable.lu_contrast) {
+                    model.original = if (original) null else opened.current
+                }
+            }
             if (allowed.spam) {
                 choice("Mark as spam", R.drawable.lu_junk) { act(Action.Spam) }
             }
@@ -211,12 +219,12 @@ private fun Contents(model: Model, message: Message, body: Body) {
     if (body.remote && !body.allowed) BlockedImages(model, message, body)
     val page = body.page
     if (page != null) {
-        // Always light: forcing dark colours onto someone's design often makes it unreadable.
+        val dark = darkens(model) && model.original != message.id
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             RoundedCornerShape(12.dp),
-            Color.White,
-        ) { Page(page, body.allowed) }
+            if (dark) Color(DARK) else Color.White,
+        ) { Page(page, body.allowed, dark) }
     } else {
         SelectionContainer {
             Text(
@@ -226,6 +234,11 @@ private fun Contents(model: Model, message: Message, body: Body) {
         }
     }
 }
+
+/** Whether formatted mail is recoloured to be dark, unless asked otherwise for one message. */
+@Composable
+private fun darkens(model: Model) =
+    canDarken && isSystemInDarkTheme() && !model.originalColours
 
 @Composable
 private fun plainText(pieces: List<Piece>) = buildAnnotatedString {

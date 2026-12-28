@@ -127,6 +127,9 @@
   `<link rel="preconnect">`, which neither covers, so the core turns such tags into comments. JavaScript is always off, and only a tap can open a link.
 - **Attachments** open in another app through a temporary copy, cleared at the next start. Android app
   packages can only be saved.
+- **Dark mode** recolours HTML mail on Android 13 and later, using the web view's own feature. It can
+  hide dark logos, so the original colours are one tap away, or can be kept for all mail. The desktop's
+  web view has no such feature, so mail stays light there.
 - **An empty list** says why: mail on its way, out of reach, or really none. Folders other than the
   inbox and Sent are only downloaded once opened, and then come before anything else being downloaded.
 - **Swipes** default to "Move to…" on the right and Archive on the left, and can be changed. One that
