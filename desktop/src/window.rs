@@ -486,6 +486,13 @@ impl App {
             .collect()
     }
 
+    /// Each account's colour, in the same order.
+    pub fn colours(&self) -> Vec<usize> {
+        let accounts = self.accounts.borrow();
+        let colours = accounts.iter().enumerate();
+        colours.map(|(n, a)| a.settings.colour(n)).collect()
+    }
+
     pub fn show_view(self: &Rc<Self>, view: View) {
         self.view.set(view);
         self.stop_selecting();
@@ -564,8 +571,12 @@ impl App {
             && (matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent);
         let mark = (current.is_none() || search.is_some()) && accounts.len() > 1;
         let unsent_view = view == View::Unsent && search.is_none();
+        let colours = self.colours();
         let item = |thread: Thread, place: Option<Place>| Item {
-            marker: accounts.iter().position(|a| mark && *a == thread.account),
+            marker: accounts
+                .iter()
+                .position(|a| mark && *a == thread.account)
+                .map(|n| colours[n]),
             thread,
             outgoing: match &place {
                 None => outgoing,
@@ -622,7 +633,7 @@ impl App {
             }
         }
         self.show_ticked();
-        let shown = (folders, unsent.len() as u32, combined);
+        let shown = (folders, unsent.len() as u32, combined, colours);
         self.sidebar.set(shown, view);
     }
 
@@ -923,7 +934,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             thread: "t".into(),
             from_name: "Fern & Field <b>".into(),
             subject: "Seeds <i>& bulbs</i>".into(),
-            preview: String::new(),
+            opening: "Hi Ann,\nThey're on their way.".into(),
             date: 0,
         }]),
         Ok("search") => {

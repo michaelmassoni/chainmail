@@ -36,7 +36,10 @@ impl App {
         for mail in new {
             let target = place(&mail.account, &mail.thread).to_variant();
             let note = gio::Notification::new(&harmless(&mail.from_name));
-            note.set_body(Some(&self.note_text(crate::list::subject(&mail.subject))));
+            let subject = crate::list::subject(&mail.subject);
+            note.set_body(Some(
+                &self.note_text(&format!("{subject}\n{}", start(&mail.opening))),
+            ));
             note.set_default_action_and_target_value("app.open-mail", Some(&target));
             note.add_button_with_target_value("Mark as Read", "app.read-mail", Some(&target));
             self.notify(&place(&mail.account, &mail.thread), &note);
@@ -130,6 +133,16 @@ impl App {
 /// load a picture from the web, which would tell the sender their mail had arrived.
 fn harmless(text: &str) -> String {
     text.replace('<', "\u{2039}").replace('>', "\u{203a}")
+}
+
+/// As much of a message as suits a small popup.
+fn start(opening: &str) -> String {
+    const MOST: usize = 200;
+    let mut text: String = opening.chars().take(MOST).collect();
+    if text.len() < opening.len() && !text.ends_with('…') {
+        text.push('…');
+    }
+    text
 }
 
 fn place(account: &str, thread: &str) -> String {

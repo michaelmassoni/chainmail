@@ -26,8 +26,9 @@ pub enum Choice {
 type Toggled = Rc<dyn Fn(&[String])>;
 /// The account that was right-clicked, and the folder if it was one.
 type Clicked = (String, Option<i64>);
-/// Everything that's listed: accounts, how many unsent messages, and which folders to combine.
-type Shown = (Vec<(String, Vec<Folder>)>, u32, Vec<Role>);
+/// Everything that's listed: accounts, how many unsent messages, which folders to combine, and
+/// each account's colour.
+type Shown = (Vec<(String, Vec<Folder>)>, u32, Vec<Role>, Vec<usize>);
 
 struct Line {
     row: gtk::ListBoxRow,
@@ -171,7 +172,7 @@ impl Sidebar {
         self.list.select_row(row.as_ref());
     }
 
-    fn rebuild(&self, (accounts, unsent, combined): &Shown) {
+    fn rebuild(&self, (accounts, unsent, combined, colours): &Shown) {
         self.list.remove_all();
         let inboxes = accounts.iter().flat_map(|(_, folders)| folders);
         let unread = inboxes
@@ -205,8 +206,8 @@ impl Sidebar {
             let row = row("satchel-sent-symbolic", "Unsent", 0);
             lines.push(line(row, Some(View::Unsent), "", 0, *unsent));
         }
-        for (n, (address, folders)) in accounts.iter().enumerate() {
-            let mut account = line(heading(address, n), None, address, 0, 0);
+        for ((address, folders), colour) in accounts.iter().zip(colours) {
+            let mut account = line(heading(address, *colour), None, address, 0, 0);
             account.key = Some(address.clone());
             content(&account.row).append(&account.arrow);
             lines.push(account);
@@ -443,12 +444,12 @@ pub fn row(icon: &str, title: &str, depth: u32) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&content).build()
 }
 
-pub fn heading(address: &str, n: usize) -> gtk::ListBoxRow {
+pub fn heading(address: &str, colour: usize) -> gtk::ListBoxRow {
     let content = gtk::Box::builder().spacing(8).build();
     content.append(
         &gtk::Box::builder()
             .valign(gtk::Align::Center)
-            .css_classes(marker_classes(n))
+            .css_classes(marker_classes(colour))
             .build(),
     );
     content.append(
@@ -505,7 +506,7 @@ mod tests {
                 ("bob".to_owned(), vec![folder(5, "bob", "Inbox", 0, 2)]),
             ]
         };
-        let accounts = |unread| (accounts(unread), 0, vec![Role::Inbox]);
+        let accounts = |unread| (accounts(unread), 0, vec![Role::Inbox], vec![0, 1]);
         let saved: Rc<RefCell<Vec<String>>> = Rc::default();
         let save = saved.clone();
         let dropped: Rc<RefCell<Vec<(Dragged, i64)>>> = Rc::default();
@@ -576,13 +577,18 @@ mod tests {
         assert_eq!(dropped.borrow()[0].1, 3);
 
         // Combined folders appear only if asked for, under All Inboxes.
-        let (mut list, _, _) = accounts(0);
+        let (mut list, ..) = accounts(0);
         list[1].1.push(Folder {
             role: Role::Sent,
             ..folder(9, "bob", "Sent", 0, 0)
         });
         sidebar.set(
-            (list.clone(), 2, vec![Role::Inbox, Role::Sent, Role::Trash]),
+            (
+                list.clone(),
+                2,
+                vec![Role::Inbox, Role::Sent, Role::Trash],
+                vec![0, 1],
+            ),
             View::All(Role::Sent),
         );
         let views: Vec<_> = sidebar.state.borrow().lines[..4]
@@ -596,7 +602,10 @@ mod tests {
         );
         assert_eq!(sidebar.list.selected_row().unwrap().index(), 1);
         // Any of them can be left out, All Inboxes too.
-        sidebar.set((list, 0, vec![Role::Sent]), View::All(Role::Sent));
+        sidebar.set(
+            (list, 0, vec![Role::Sent], vec![0, 1]),
+            View::All(Role::Sent),
+        );
         let lines = &sidebar.state.borrow().lines;
         assert_eq!((lines[0].view, lines[1].view), (sent, None));
         assert!(lines[0].row.get_visible());

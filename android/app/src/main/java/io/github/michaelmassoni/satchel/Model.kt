@@ -279,6 +279,15 @@ class Model(application: Application) : AndroidViewModel(application) {
         choices.edit().putString(if (right) "swipe-right" else "swipe-left", swipe.name).apply()
     }
 
+    /** What's folded away in the list of folders. */
+    var closed by mutableStateOf(choices.getStringSet("closed", null).orEmpty().toSet())
+        private set
+
+    fun toggle(key: String) {
+        closed = if (key in closed) closed - key else closed + key
+        choices.edit().putStringSet("closed", closed).apply()
+    }
+
     /** What kind of folder a place shows. */
     fun kindOf(of: Place): Kind = when (of) {
         is Place.All -> of.kind
@@ -595,9 +604,9 @@ class Model(application: Application) : AndroidViewModel(application) {
         io { mail.suggest(text, cursor) }
     }
 
-    suspend fun setAccount(address: String, name: String, signature: String, any: Boolean) {
+    suspend fun setAccount(address: String, name: String, signature: String, any: Boolean, colour: UInt) {
         val mail = app.mail.value ?: return
-        io { mail.setAccount(address, name, signature, any) }
+        io { mail.setAccount(address, name, signature, any, colour) }
         accounts = io { mail.accounts() } ?: return
     }
 

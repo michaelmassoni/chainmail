@@ -384,6 +384,33 @@ fn unprintable(c: char) -> bool {
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{34f}' | '\u{ad}')
 }
 
+/// The start of what a message says, a few lines for a notification. Quoted lines are left out.
+pub fn opening(raw: &[u8]) -> String {
+    const MOST: usize = 500;
+    let parsed = MessageParser::default().parse(raw);
+    let text = parsed.as_ref().and_then(|m| m.body_text(0));
+    let mut out = String::new();
+    let mut left = MOST;
+    for line in text.unwrap_or_default().lines() {
+        // One more than fits, to tell whether something is cut off.
+        let line = one_line(line, left + 1);
+        if line.is_empty() || line.starts_with('>') {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let length = line.chars().count();
+        if length > left {
+            out.extend(line.chars().take(left));
+            return out + "…";
+        }
+        out.push_str(&line);
+        left -= length;
+    }
+    out
+}
+
 /// Collapses whitespace and invisible padding, and cuts to `limit` characters.
 pub(crate) fn one_line(text: &str, limit: usize) -> String {
     let mut out = String::new();
@@ -410,6 +437,27 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notification_shows_the_start_of_a_message() {
+        let raw = |kind: &str, text: &str| {
+            format!("Subject: Hi\r\nContent-Type: {kind}; charset=utf-8\r\n\r\n{text}").into_bytes()
+        };
+        let plain = raw(
+            "text/plain",
+            "Hello  Ann,\r\n\r\nSee you.\r\n> Old\r\n\r\nBob",
+        );
+        assert_eq!(opening(&plain), "Hello Ann,\nSee you.\nBob");
+        let html = raw(
+            "text/html",
+            "<style>p{}</style><p>Your <b>bill</b></p><p>$10</p>",
+        );
+        assert_eq!(opening(&html), "Your bill\n$10");
+        let long = opening(&raw("text/plain", &"é".repeat(2000)));
+        assert_eq!(long.chars().count(), 501);
+        assert!(long.ends_with('…'));
+        assert_eq!(opening(b""), "");
+    }
 
     #[test]
     fn links_end_where_people_expect() {

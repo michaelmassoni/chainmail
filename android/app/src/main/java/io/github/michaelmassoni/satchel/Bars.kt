@@ -100,6 +100,7 @@ fun ListBar(model: Model, scroll: TopAppBarScrollBehavior, openFolders: () -> Un
 @Composable
 private fun FolderBar(model: Model, scroll: TopAppBarScrollBehavior, openFolders: () -> Unit) {
     var asking by remember { mutableStateOf(false) }
+    var emptying by remember { mutableStateOf(false) }
     TopAppBar(
         title = { Text(model.title(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
@@ -111,16 +112,29 @@ private fun FolderBar(model: Model, scroll: TopAppBarScrollBehavior, openFolders
             IconButton(onClick = model::startSearch) {
                 Icon(painterResource(R.drawable.lu_search), "Search")
             }
+            if (model.kindOf(model.place) == Kind.SPAM && model.rows().isNotEmpty()) {
+                IconButton(onClick = { emptying = true }) {
+                    Icon(painterResource(R.drawable.lu_trash), "Empty spam")
+                }
+            }
             Menu(R.drawable.lu_more, "More") { choice ->
                 choice("Select all", R.drawable.lu_select_all, model::selectAll)
                 choice("Mark all as read", R.drawable.lu_read) { asking = true }
-                if (model.kindOf(model.place) == Kind.SPAM) {
-                    choice("Empty spam", R.drawable.lu_trash, model::emptySpam)
-                }
             }
         },
         scrollBehavior = scroll,
     )
+    if (emptying) {
+        AlertDialog(
+            onDismissRequest = { emptying = false },
+            title = { Text("Empty spam?") },
+            text = { Text("Everything in ${model.title()} moves to Trash, including older messages that are only on the server.") },
+            confirmButton = {
+                TextButton(onClick = { emptying = false; model.emptySpam() }) { Text("Move to Trash") }
+            },
+            dismissButton = { TextButton(onClick = { emptying = false }) { Text("Cancel") } },
+        )
+    }
     if (asking) {
         AlertDialog(
             onDismissRequest = { asking = false },

@@ -28,10 +28,8 @@ const CSS: &str = "
 .thread .unread-dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: @accent_bg_color; }
 .thread .count { padding: 0 6px; border-radius: 8px; background: alpha(currentColor, 0.1); }
 .account-dot { min-width: 8px; min-height: 8px; border-radius: 4px; }
-.account-0 { background: @green_4; }
-.account-1 { background: @orange_3; }
-.account-2 { background: @purple_3; }
-.account-3 { background: @red_3; }
+.swatch, .swatch > button { min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }
+.swatch:checked { outline: 2px solid currentColor; outline-offset: 2px; }
 .reader-text { background: none; }
 .sender-menu > button { padding: 2px 8px; margin-left: -8px; min-height: 0; }
 .has-menu { background: alpha(currentColor, 0.1); }
@@ -82,7 +80,11 @@ fn main() {
         }
         desktop::apply_settings();
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
+        let mut css = CSS.to_owned();
+        for (n, (_, rgb)) in satchel_core::accounts::COLOURS.iter().enumerate() {
+            css += &format!(".account-{n}, .account-{n}:hover {{ background: #{rgb:06x}; }}\n");
+        }
+        provider.load_from_string(&css);
         gtk::style_context_add_provider_for_display(
             &gdk::Display::default().expect("a display"),
             &provider,

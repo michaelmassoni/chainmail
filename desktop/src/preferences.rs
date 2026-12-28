@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use satchel_core::accounts::{ALL_DAYS, Account, Login, Settings};
+use satchel_core::accounts::{ALL_DAYS, Account, COLOURS, Login, Settings};
 
 use crate::background;
+use crate::list::COLOUR_CLASSES;
 use crate::setup;
 use crate::sidebar::{COMBINED, icon};
 use crate::window::App;
@@ -246,8 +247,8 @@ fn accounts_page(
         .build();
     let mut edits: Vec<(String, Edit)> = Vec::new();
     let accounts = app.accounts.borrow().clone();
-    for account in &accounts {
-        let (group, edit) = account_group(app, dialog, account);
+    for (account, colour) in accounts.iter().zip(app.colours()) {
+        let (group, edit) = account_group(app, dialog, account, colour);
         page.add(&group);
         edits.push((account.id(), edit));
     }
@@ -270,6 +271,7 @@ fn account_group(
     app: &Rc<App>,
     dialog: &adw::PreferencesDialog,
     account: &Account,
+    colour: usize,
 ) -> (adw::PreferencesGroup, Edit) {
     let group = adw::PreferencesGroup::builder()
         .title(glib::markup_escape_text(&account.address))
@@ -325,6 +327,9 @@ fn account_group(
         .build();
     group.add(&any);
 
+    let (row, chosen) = colour_row(settings.colour.clone(), colour);
+    group.add(&row);
+
     let remove = adw::ButtonRow::builder().title("Remove Account…").build();
     remove.add_css_class("destructive-action");
     let (app, account, dialog) = (app.clone(), account.clone(), dialog.clone());
@@ -339,8 +344,66 @@ fn account_group(
             .trim_end()
             .to_owned(),
         any_address: any.is_active(),
+        colour: chosen.borrow().clone(),
     };
     (group, Box::new(edit))
+}
+
+/// Returns the row, and what's been picked. That's nothing until something is, so the usual colour
+/// can still follow the account's position.
+fn colour_row(
+    saved: Option<String>,
+    colour: usize,
+) -> (adw::ActionRow, Rc<RefCell<Option<String>>>) {
+    let row = adw::ActionRow::builder()
+        .title("Colour")
+        .subtitle(COLOURS[colour].0)
+        .build();
+    let grid = gtk::Grid::builder()
+        .row_spacing(10)
+        .column_spacing(10)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let popover = gtk::Popover::builder().child(&grid).build();
+    let button = gtk::MenuButton::builder()
+        .popover(&popover)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let dot = gtk::Box::builder()
+        .width_request(20)
+        .height_request(20)
+        .css_classes(["swatch", COLOUR_CLASSES[colour]])
+        .build();
+    button.set_child(Some(&dot));
+    let chosen = Rc::new(RefCell::new(saved));
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (n, (name, _)) in COLOURS.iter().enumerate() {
+        let swatch = gtk::ToggleButton::builder()
+            .tooltip_text(*name)
+            .active(n == colour)
+            .css_classes(["swatch", COLOUR_CLASSES[n]])
+            .build();
+        swatch.set_group(first.as_ref());
+        first.get_or_insert_with(|| swatch.clone());
+        let (row, dot, chosen) = (row.downgrade(), dot.clone(), chosen.clone());
+        swatch.connect_toggled(move |swatch| {
+            if swatch.is_active() {
+                chosen.replace(Some((*name).to_owned()));
+                dot.set_css_classes(&["swatch", COLOUR_CLASSES[n]]);
+                if let Some(row) = row.upgrade() {
+                    row.set_subtitle(name);
+                }
+            }
+        });
+        grid.attach(&swatch, (n % 5) as i32, (n / 5) as i32, 1, 1);
+    }
+    row.add_suffix(&button);
+    row.set_activatable_widget(Some(&button));
+    (row, chosen)
 }
 
 impl App {
@@ -374,6 +437,7 @@ impl App {
             self.alert("Couldn't Save Account", &e.to_string());
         }
         self.accounts.replace(accounts);
+        self.refresh();
     }
 }
 
@@ -384,6 +448,21 @@ pub type Shared = Rc<RefCell<satchel_core::accounts::Preferences>>;
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[gtk::test]
+    #[ignore = "needs a display: build-aux/ui-tests.sh"]
+    fn an_account_keeps_its_colour_until_another_is_picked() {
+        let (row, chosen) = colour_row(None, 1);
+        assert_eq!(row.subtitle().as_deref(), Some("Orange"));
+        assert_eq!(*chosen.borrow(), None);
+        let button = row.activatable_widget().and_downcast::<gtk::MenuButton>();
+        let popover = button.unwrap().popover().unwrap();
+        let grid = popover.child().and_downcast::<gtk::Grid>().unwrap();
+        let blue = grid.child_at(4, 0).and_downcast::<gtk::ToggleButton>();
+        blue.unwrap().set_active(true);
+        assert_eq!(chosen.borrow().as_deref(), Some("Blue"));
+        assert_eq!(row.subtitle().as_deref(), Some("Blue"));
+    }
 
     #[gtk::test]
     #[ignore = "needs a display: build-aux/ui-tests.sh"]

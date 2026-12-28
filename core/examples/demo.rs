@@ -21,6 +21,7 @@ fn main() -> satchel_core::Result<()> {
         name: "Ann Example".into(),
         signature: "Ann Example".into(),
         any_address: false,
+        colour: None,
     };
     let (home, work) = ("ann.example@gmail.com", "ann@example.org");
     paths.save_accounts(&[

@@ -141,6 +141,10 @@
   one tap away. The rest is as on the desktop.
 - **The archive swipe deletes in Spam**, where nothing gets archived. Elsewhere, a swipe that makes no
   sense does nothing, so mail never goes somewhere unexpected.
+- **Notifications** show who it's from, the account, the subject and, opened out, the start of the
+  message without quoted text. Android's own setting hides all that on the lock screen.
+- **An account's colour** goes by its position until one is picked, and is chosen on each device.
+- **Emptying spam asks first** on the phone, and can still be undone.
 - **Save all** puts attachments in Downloads, because Android doesn't let that folder be picked.
 - **An empty list** says why: mail on its way, out of reach, or really none. Folders other than the
   inbox and Sent are only downloaded once opened, and then come before anything else being downloaded.

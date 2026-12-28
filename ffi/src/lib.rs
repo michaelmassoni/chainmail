@@ -9,7 +9,7 @@ mod writing;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use satchel_core::accounts::{
-    Account, Login, Paths, Preferences, Security, Server, Settings, is_public_domain,
+    Account, COLOURS, Login, Paths, Preferences, Security, Server, Settings, is_public_domain,
 };
 use satchel_core::compose;
 use satchel_core::engine::{self, Engine, Event};
@@ -119,7 +119,8 @@ pub struct Arrival {
     pub thread: String,
     pub from: String,
     pub subject: String,
-    pub preview: String,
+    /// The first lines of what it says.
+    pub opening: String,
     /// In seconds.
     pub date: i64,
 }
@@ -147,6 +148,25 @@ pub struct AccountInfo {
     pub signature: String,
     /// Mail can be sent from any address at its domain.
     pub any_address: bool,
+    /// Which of `colours()`.
+    pub colour: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Colour {
+    pub name: String,
+    /// Red, green and blue.
+    pub rgb: u32,
+}
+
+/// What an account's colour can be.
+#[uniffi::export]
+pub fn colours() -> Vec<Colour> {
+    let colour = |(name, rgb): &(&str, u32)| Colour {
+        name: (*name).to_owned(),
+        rgb: *rgb,
+    };
+    COLOURS.iter().map(colour).collect()
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -475,14 +495,15 @@ impl Satchel {
     }
 
     pub fn accounts(&self) -> Vec<AccountInfo> {
-        let info = |a: &Account| AccountInfo {
+        let info = |(n, a): (usize, &Account)| AccountInfo {
             address: a.address.clone(),
             google: a.is_google(),
             name: a.settings.name.clone(),
             signature: a.settings.signature.clone(),
             any_address: a.settings.any_address,
+            colour: a.settings.colour(n) as u32,
         };
-        lock(&self.accounts).iter().map(info).collect()
+        lock(&self.accounts).iter().enumerate().map(info).collect()
     }
 
     /// Adds a Google account, once the user has given access to it, or starts it again.
@@ -555,13 +576,22 @@ impl Satchel {
         name: String,
         signature: String,
         any_address: bool,
+        colour: u32,
     ) -> Result<()> {
         let mut accounts = lock(&self.accounts);
-        if let Some(account) = accounts.iter_mut().find(|a| a.address == address) {
+        let mut all = accounts.iter_mut().enumerate();
+        if let Some((n, account)) = all.find(|(_, a)| a.address == address) {
+            let same = account.settings.colour(n) == colour as usize;
+            let name_of = |c: &(&str, u32)| c.0.to_owned();
             account.settings = Settings {
                 name: name.trim().to_owned(),
                 signature: signature.trim_end().to_owned(),
                 any_address,
+                colour: if same {
+                    account.settings.colour.take()
+                } else {
+                    COLOURS.get(colour as usize).map(name_of)
+                },
             };
             self.paths.save_accounts(&accounts)?;
         }
@@ -948,7 +978,7 @@ fn tell(listener: &dyn Listener, event: Event) {
                     thread: m.thread,
                     from: m.from_name,
                     subject: m.subject,
-                    preview: m.preview,
+                    opening: m.opening,
                     date: m.date,
                 })
                 .collect(),
@@ -1102,6 +1132,7 @@ mod tests {
                     name: "Ann".into(),
                     signature: signature.into(),
                     any_address: address.contains("work"),
+                    colour: None,
                 },
             });
         }

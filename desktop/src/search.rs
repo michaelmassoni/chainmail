@@ -200,9 +200,10 @@ impl App {
             0,
         ));
         let accounts = self.folders();
+        let colours = self.colours();
         for (n, (address, folders)) in accounts.iter().enumerate() {
             if accounts.len() > 1 {
-                let heading = crate::sidebar::heading(address, n);
+                let heading = crate::sidebar::heading(address, colours[n]);
                 heading.set_activatable(false);
                 list.append(&heading);
                 views.push(None);

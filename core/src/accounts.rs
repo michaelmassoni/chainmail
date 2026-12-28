@@ -27,6 +27,34 @@ pub struct Settings {
     pub signature: String,
     /// Every address at this account's domain is yours, so you can send from any of them.
     pub any_address: bool,
+    /// The name of one of [`COLOURS`], or nothing for the usual one.
+    pub colour: Option<String>,
+}
+
+/// What an account's dot can be: a name, and red, green and blue. The first few are given out in
+/// this order.
+pub const COLOURS: [(&str, u32); 10] = [
+    ("Green", 0x2e_c2_7e),
+    ("Orange", 0xff_78_00),
+    ("Purple", 0x91_41_ac),
+    ("Red", 0xe0_1b_24),
+    ("Blue", 0x35_84_e4),
+    ("Teal", 0x21_90_a4),
+    ("Yellow", 0xf5_c2_11),
+    ("Pink", 0xd5_61_99),
+    ("Brown", 0x98_6a_44),
+    ("Grey", 0x77_76_7b),
+];
+
+impl Settings {
+    /// Which of [`COLOURS`] it is, for the account at `position` in the list.
+    pub fn colour(&self, position: usize) -> usize {
+        let chosen = self.colour.as_deref();
+        COLOURS
+            .iter()
+            .position(|(name, _)| Some(*name) == chosen)
+            .unwrap_or(position % 4)
+    }
 }
 
 /// Choices that aren't about one account.
@@ -325,6 +353,14 @@ mod tests {
             paths.load_accounts().unwrap()[0].settings,
             Settings::default()
         );
+        // Without a choice, or with one from a newer version, it goes by position.
+        let coloured = |name: &str| Settings {
+            colour: Some(name.into()),
+            ..Settings::default()
+        };
+        assert_eq!(Settings::default().colour(1), 1);
+        assert_eq!(coloured("Blue").colour(1), 4);
+        assert_eq!(coloured("Plaid").colour(5), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

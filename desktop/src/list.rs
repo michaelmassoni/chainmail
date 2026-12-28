@@ -236,9 +236,21 @@ impl Row {
     }
 }
 
-pub fn marker_classes(n: usize) -> [&'static str; 2] {
-    const COLOURS: [&str; 4] = ["account-0", "account-1", "account-2", "account-3"];
-    ["account-dot", COLOURS[n % COLOURS.len()]]
+pub const COLOUR_CLASSES: [&str; satchel_core::accounts::COLOURS.len()] = [
+    "account-0",
+    "account-1",
+    "account-2",
+    "account-3",
+    "account-4",
+    "account-5",
+    "account-6",
+    "account-7",
+    "account-8",
+    "account-9",
+];
+
+pub fn marker_classes(colour: usize) -> [&'static str; 2] {
+    ["account-dot", COLOUR_CLASSES[colour]]
 }
 
 pub fn subject(text: &str) -> &str {

@@ -11,20 +11,25 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -45,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,9 +58,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -279,9 +289,10 @@ fun AccountScreen(model: Model) = Sheet(
     var name by remember { mutableStateOf(account.name) }
     var signature by remember { mutableStateOf(account.signature) }
     var any by remember { mutableStateOf(account.anyAddress) }
+    var colour by remember { mutableIntStateOf(account.colour.toInt()) }
     LaunchedEffect(address) {
-        snapshotFlow { Triple(name, signature, any) }.drop(1).conflate()
-            .collect { model.setAccount(address, it.first, it.second, it.third) }
+        snapshotFlow { listOf(name, signature, any, colour) }.drop(1).conflate()
+            .collect { model.setAccount(address, name, signature, any, colour.toUInt()) }
     }
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
@@ -303,6 +314,32 @@ fun AccountScreen(model: Model) = Sheet(
             minLines = 3,
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
         )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Colour")
+            Dim("Shown beside this account and its mail")
+            FlowRow(Modifier.selectableGroup()) {
+                COLOURS.forEachIndexed { n, (title, rgb) ->
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .selectable(colour == n, role = Role.RadioButton) { colour = n }
+                            .semantics { contentDescription = title },
+                        Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).background(Color(rgb), CircleShape),
+                            Alignment.Center,
+                        ) {
+                            if (colour == n) {
+                                val tint = if (isLight(rgb)) Color.Black else Color.White
+                                Icon(painterResource(R.drawable.lu_check), null, Modifier.size(20.dp), tint)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Gmail replaces addresses it doesn't know.
         if (!account.google) {
             Row(

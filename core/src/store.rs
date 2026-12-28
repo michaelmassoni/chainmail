@@ -349,7 +349,8 @@ pub struct Arrival {
     pub thread: String,
     pub from_name: String,
     pub subject: String,
-    pub preview: String,
+    /// The first lines of what it says.
+    pub opening: String,
     pub date: i64,
 }
 
@@ -864,8 +865,9 @@ impl Store {
         Ok(self
             .db
             .prepare(
-                "SELECT m.account, m.thread, m.from_name, m.subject, m.preview, m.date
+                "SELECT m.account, m.thread, m.from_name, m.subject, raw.data, m.date
                  FROM shown l JOIN messages m ON m.id = l.message
+                 LEFT JOIN raw ON raw.message = m.id
                  WHERE l.folder = ?1 AND l.uid >= ?2 AND NOT m.seen ORDER BY m.date DESC",
             )?
             .query_map(params![folder, since], |r| {
@@ -874,7 +876,9 @@ impl Store {
                     thread: r.get(1)?,
                     from_name: r.get(2)?,
                     subject: r.get(3)?,
-                    preview: r.get(4)?,
+                    opening: crate::message::opening(
+                        &r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                    ),
                     date: r.get(5)?,
                 })
             })?

@@ -4,19 +4,37 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.app.Notification
 import android.os.PowerManager
+import android.text.SpannableStringBuilder
+import android.text.style.StyleSpan
 import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.satchel_ffi.Arrival
+import uniffi.satchel_ffi.Chosen
+import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Listener
+import uniffi.satchel_ffi.Place
 import uniffi.satchel_ffi.Progress
 import uniffi.satchel_ffi.Satchel
 import uniffi.satchel_ffi.Status
+import uniffi.satchel_ffi.colours
 
 /** Owns the mail core, which runs for as long as the process does. */
 class SatchelApp : Application(), Listener {
@@ -162,11 +180,28 @@ class SatchelApp : Application(), Listener {
         }
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
+        val colours = this.mail.value?.accounts().orEmpty()
+            .associate { it.address.lowercase() to rgbOf(it.colour) }
         for (m in mail) {
+            val subject = m.subject.ifBlank { "(no subject)" }
+            // Opened out, it reads like the message: who, about what, and how it starts.
+            // Newer versions of Android drop the bold.
+            val whole = SpannableStringBuilder(subject)
+            whole.setSpan(StyleSpan(Typeface.BOLD), 0, subject.length, 0)
+            if (m.opening.isNotEmpty()) whole.append("\n").append(m.opening)
+            val read = Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.lu_read), "Mark as read", markRead(m),
+            ).setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ).build()
             val notification = Notification.Builder(this, NEW_MAIL)
                 .setSmallIcon(R.drawable.ic_mail)
+                .setLargeIcon(initial(m.from, colours[m.account]))
                 .setContentTitle(m.from)
-                .setContentText(m.subject)
+                .setContentText(subject)
+                .setStyle(Notification.BigTextStyle().bigText(whole))
+                .setSubText(m.account)
+                .setWhen(minOf(m.date * 1000, System.currentTimeMillis()))
+                .setShowWhen(true)
+                .addAction(read)
                 .setContentIntent(open(m))
                 .setCategory(Notification.CATEGORY_EMAIL)
                 .setGroup(GROUP)
@@ -191,6 +226,25 @@ class SatchelApp : Application(), Listener {
     }
 
     override fun problem(message: String) = journal.note(message)
+
+    private fun markRead(m: Arrival) = PendingIntent.getBroadcast(
+        this,
+        0,
+        Intent(this, MarkRead::class.java)
+            .setAction(tag(m.account, m.thread))
+            .putExtra(ACCOUNT, m.account)
+            .putExtra(THREAD, m.thread),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** From a notification, perhaps before the app has finished starting. */
+    fun markRead(account: String, thread: String) {
+        val satchel = runBlocking { withTimeoutOrNull(8_000) { mail.filterNotNull().first() } } ?: return
+        awake.acquire(60_000)
+        satchel.setUnread(listOf(Chosen(account, thread, Place.All(Kind.INBOX))), false)
+        dismiss(account, thread)
+        changed(account)
+    }
 
     /** Opens the app, at a message if there is one. */
     fun open(m: Arrival? = null): PendingIntent {
@@ -220,5 +274,49 @@ class SatchelApp : Application(), Listener {
         private const val GROUP = "mail"
         private const val SUMMARY = 2
         private const val STUCK = 3
+    }
+}
+
+/** What an account's colour can be, the same as on the desktop. */
+val COLOURS by lazy { colours().map { it.name to (0xFF000000 or it.rgb.toLong()).toInt() } }
+
+fun rgbOf(colour: UInt) = COLOURS[colour.toInt()].second
+
+/** Whether something dark is easier to see on this colour than something white. */
+fun isLight(rgb: Int) = Color.luminance(rgb) > 0.35f
+
+/** The first letter of a name, on the account's colour. */
+private fun initial(name: String, rgb: Int?): Bitmap? {
+    val letter = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: return null
+    val size = 144
+    val picture = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val middle = size / 2f
+    val canvas = Canvas(picture)
+    paint.color = rgb ?: Color.GRAY
+    canvas.drawCircle(middle, middle, middle, paint)
+    paint.color = if (isLight(paint.color)) Color.BLACK else Color.WHITE
+    paint.textAlign = Paint.Align.CENTER
+    paint.textSize = size * 0.5f
+    canvas.drawText(letter, middle, middle - (paint.ascent() + paint.descent()) / 2, paint)
+    return picture
+}
+
+/** The button on a notification. */
+class MarkRead : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as SatchelApp
+        val account = intent.getStringExtra(SatchelApp.ACCOUNT) ?: return
+        val thread = intent.getStringExtra(SatchelApp.THREAD) ?: return
+        val pending = goAsync()
+        app.background.execute {
+            try {
+                app.markRead(account, thread)
+            } catch (e: Exception) {
+                app.journal.note("Couldn't mark as read: ${e.message}")
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

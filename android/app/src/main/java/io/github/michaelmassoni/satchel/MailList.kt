@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -71,16 +73,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import uniffi.satchel_ffi.Folder
 import uniffi.satchel_ffi.Kind
 import uniffi.satchel_ffi.Listing
 import uniffi.satchel_ffi.Place
 import uniffi.satchel_ffi.Status
 import uniffi.satchel_ffi.allowed
-
-/** The same colours as on the desktop, one for each account. */
-private val MARKERS = listOf(
-    Color(0xFF2EC27E), Color(0xFFFF7800), Color(0xFF9141AC), Color(0xFFE01B24),
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,7 +138,7 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
         if (first != before[0] && state.firstVisibleItemIndex == 0) state.requestScrollToItem(0)
         before[0] = first
     }
-    val accounts = model.accounts.orEmpty().map { it.address.lowercase() }
+    val accounts = model.accounts.orEmpty()
     val selecting = model.picked.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -153,21 +151,15 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
             }
         } else if (listing == null) {
             return@LazyColumn
-        } else if (model.kindOf(model.place) == Kind.SPAM && rows.isNotEmpty() && !selecting) {
-            item(key = "empty") {
-                TextButton(onClick = model::emptySpam, Modifier.padding(horizontal = 4.dp)) {
-                    Text("Empty spam")
-                }
-            }
         }
         items(rows, key = { it.key }) { row ->
             val c = row.c
             val kind = model.kindOf(row.place)
             val allowed = remember(kind) { allowed(kind) }
             val mixed = search?.everywhere == true || model.place is Place.All
-            val marker = accounts.indexOf(c.account)
-                .takeIf { it >= 0 && mixed && accounts.size > 1 }
-                ?.let { MARKERS[it % MARKERS.size] }
+            val marker = accounts.find { it.address.lowercase() == c.account }
+                ?.takeIf { mixed && accounts.size > 1 }
+                ?.let { Color(rgbOf(it.colour)) }
             val offers = Swipe.entries.mapNotNull { offer(it, allowed, c.unread) }
             SwipeRow(
                 right = offers.find { it.swipe == model.swipeRight }.takeIf { !selecting },
@@ -446,20 +438,23 @@ private fun Folders(model: Model, drawer: DrawerState) {
                     )
                 }
             }
-            model.accounts.orEmpty().forEachIndexed { n, account ->
+            model.accounts.orEmpty().forEach { account ->
                 val id = account.address.lowercase()
                 item(key = id) {
-                    var shut by rememberSaveable { mutableStateOf(false) }
+                    val shut = id in model.closed
+                    val folders = model.folders.filter { it.account == id }
+                    val hidden = if (!shut) 0u
+                    else folders.filter { it.kind == Kind.INBOX }.sumOf { it.unread }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { shut = !shut }
+                            .clickable { model.toggle(id) }
                             .semantics { stateDescription = if (shut) "Collapsed" else "Expanded" }
                             .padding(start = 28.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
                         Arrangement.spacedBy(10.dp),
                         Alignment.CenterVertically,
                     ) {
-                        Dot(MARKERS[n % MARKERS.size])
+                        Dot(Color(rgbOf(account.colour)))
                         Text(
                             account.address,
                             Modifier.weight(1f),
@@ -468,20 +463,18 @@ private fun Folders(model: Model, drawer: DrawerState) {
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        Icon(
-                            painterResource(R.drawable.lu_down),
-                            null,
-                            Modifier.size(18.dp).rotate(if (shut) -90f else 0f),
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (hidden > 0u) Text("$hidden", style = MaterialTheme.typography.labelLarge)
+                        Arrow(shut)
                     }
                     if (!shut) {
                         Column {
-                            for (f in model.folders.filter { it.account == id }) {
+                            for (line in arrange(folders, model.closed)) {
+                                val f = line.folder
                                 val chosen = model.place == Place.Folder(f.id)
-                                Destination(f.title, f.kind, f.depth.toInt(), f.unread, chosen) {
-                                    go(Place.Folder(f.id))
-                                }
+                                Destination(
+                                    f.title, f.kind, f.depth.toInt(), line.unread, chosen,
+                                    line.shut, { model.toggle(keyOf(f)) },
+                                ) { go(Place.Folder(f.id)) }
                             }
                         }
                     }
@@ -502,6 +495,38 @@ private fun Folders(model: Model, drawer: DrawerState) {
     }
 }
 
+/** A folder that's listed. `shut` is null if there's nothing inside it. */
+private class Line(val folder: Folder, val shut: Boolean?, val unread: UInt)
+
+private fun keyOf(f: Folder) = "${f.account} ${f.id}"
+
+/** Unread mail in Sent or Trash isn't waiting for anyone. */
+private fun counts(kind: Kind) = kind == Kind.INBOX || kind == Kind.OTHER || kind == Kind.SPAM
+
+/** Leaves out what's inside closed folders, and adds its unread mail to theirs. */
+private fun arrange(folders: List<Folder>, closed: Set<String>): List<Line> {
+    val lines = mutableListOf<Line>()
+    var n = 0
+    while (n < folders.size) {
+        val f = folders[n++]
+        val inside = folders.drop(n).takeWhile { it.depth > f.depth }
+        val shut = inside.isNotEmpty() && keyOf(f) in closed
+        val counted = if (shut) inside + f else listOf(f)
+        val unread = counted.filter { counts(it.kind) }.sumOf { it.unread }
+        lines += Line(f, shut.takeIf { inside.isNotEmpty() }, unread)
+        if (shut) n += inside.size
+    }
+    return lines
+}
+
+@Composable
+private fun Arrow(shut: Boolean) = Icon(
+    painterResource(R.drawable.lu_down),
+    null,
+    Modifier.size(18.dp).rotate(if (shut) -90f else 0f),
+    MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
 @Composable
 private fun Destination(
     title: String,
@@ -509,6 +534,8 @@ private fun Destination(
     depth: Int,
     unread: UInt,
     chosen: Boolean,
+    shut: Boolean? = null,
+    toggle: () -> Unit = {},
     go: () -> Unit,
 ) = NavigationDrawerItem(
     label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -519,10 +546,18 @@ private fun Destination(
         // Past a few levels, indenting further would leave no room for the name.
         .padding(start = 16.dp * depth.coerceAtMost(4)),
     icon = { Icon(painterResource(iconOf(kind)), null, Modifier.size(20.dp)) },
-    // Unread mail in Sent or Trash isn't waiting for anyone.
     badge = {
-        if (unread > 0u && (kind == Kind.INBOX || kind == Kind.OTHER || kind == Kind.SPAM)) {
-            Text("$unread")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (unread > 0u && counts(kind)) Text("$unread")
+            if (shut != null) {
+                IconButton(
+                    onClick = toggle,
+                    // In line with the accounts' arrows.
+                    Modifier.offset(x = 24.dp).semantics {
+                        contentDescription = if (shut) "Show folders in $title" else "Hide folders in $title"
+                    },
+                ) { Arrow(shut) }
+            }
         }
     },
 )

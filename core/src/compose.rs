@@ -699,6 +699,7 @@ mod tests {
                 name: "Ann".into(),
                 signature: "Ann E.".into(),
                 any_address,
+                colour: None,
             },
         }
     }
