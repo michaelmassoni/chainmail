@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -43,6 +45,7 @@ import uniffi.chainmail_ffi.Place
 class MainActivity : ComponentActivity() {
     private val model by viewModels<Model>()
 
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -57,7 +60,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(this)
             else dynamicLightColorScheme(this)
-            MaterialTheme(colorScheme = scheme) { Surface(Modifier.fillMaxSize()) { Screens(model) } }
+            MaterialExpressiveTheme(scheme, MotionScheme.expressive()) {
+                Surface(Modifier.fillMaxSize()) { Screens(model) }
+            }
         }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
     }
@@ -166,7 +171,7 @@ private fun Screens(model: Model) {
         return
     }
     val accounts = model.accounts ?: return
-    if (accounts.isEmpty()) return AddAccountScreen(model, first = true)
+    if (accounts.isEmpty() || model.setup.unfinished) return SetupScreen(model)
 
     val covered = model.opened != null || model.screen != Screen.MAIL || model.writing != null
     // Stays there underneath, so it keeps its place. Screen readers shouldn't find it, though.
@@ -184,7 +189,7 @@ private fun Screens(model: Model) {
     Cover(model.screen.takeIf { it != Screen.MAIL }) {
         when (it) {
             Screen.SETTINGS -> SettingsScreen(model)
-            Screen.ADD_ACCOUNT -> AddAccountScreen(model, first = false)
+            Screen.ADD_ACCOUNT -> AddAccountScreen(model)
             Screen.JOURNAL -> JournalScreen(model)
             Screen.ACCOUNT -> AccountScreen(model)
             Screen.UNSENT -> UnsentScreen(model)

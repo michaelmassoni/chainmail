@@ -1,15 +1,8 @@
 package io.github.michaelmassoni.chainmail
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.NotificationManager
-import android.content.Intent
-import android.net.Uri
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,8 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -53,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -66,26 +56,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.google.android.gms.auth.api.identity.Identity
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import uniffi.chainmail_ffi.AccountInfo
 import uniffi.chainmail_ffi.Kind
-import uniffi.chainmail_ffi.Place
 import uniffi.chainmail_ffi.Chainmail
-import uniffi.chainmail_ffi.Servers
 import uniffi.chainmail_ffi.dayChoices
 import uniffi.chainmail_ffi.Status
-import uniffi.chainmail_ffi.findServers
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,7 +92,10 @@ fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAI
         for (account in model.accounts.orEmpty()) {
             Account(model, account, statuses[account.address.lowercase()])
         }
-        Line("Add an account", null) { model.screen = Screen.ADD_ACCOUNT }
+        Line("Add an account", null) {
+            model.setup.start()
+            model.screen = Screen.ADD_ACCOUNT
+        }
         Heading("Swipes")
         SwipeLine("Swipe right", model.swipeRight) { model.setSwipe(true, it) }
         SwipeLine("Swipe left", model.swipeLeft) { model.setSwipe(false, it) }
@@ -257,18 +239,6 @@ fun JournalScreen(model: Model) = Sheet("Journal", { model.screen = Screen.SETTI
     }
 }
 
-/** Also the first thing a new user sees, and then there's nowhere to go back to. */
-@Composable
-fun AddAccountScreen(model: Model, first: Boolean) = Sheet(
-    if (first) "Welcome to Chainmail" else "Add an account",
-    if (first) null else ({ model.screen = Screen.SETTINGS }),
-) {
-    val mail by model.app.mail.collectAsState()
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        mail?.let { AddAccountForm(model.app, it) { model.show(Place.All(Kind.INBOX)) } }
-    }
-}
-
 @Composable
 private fun Heading(text: String) = Text(
     text,
@@ -346,21 +316,18 @@ fun AccountScreen(model: Model) = Sheet(
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         Arrangement.spacedBy(16.dp),
     ) {
-        OutlinedTextField(
+        Field(
             name,
             { name = it },
-            Modifier.fillMaxWidth(),
-            label = { Text("Your name, as others see it") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words),
+            "Your name, as others see it",
+            keyboard = KeyboardOptions(KeyboardCapitalization.Words),
         )
-        OutlinedTextField(
+        Field(
             signature,
             { signature = it },
-            Modifier.fillMaxWidth(),
-            label = { Text("Signature") },
-            minLines = 3,
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+            "Signature",
+            lines = 3,
+            keyboard = KeyboardOptions(KeyboardCapitalization.Sentences),
         )
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Colour")
@@ -409,17 +376,14 @@ fun AccountScreen(model: Model) = Sheet(
 }
 
 /** Android's own prompts, only while they're still needed. */
-@SuppressLint("BatteryLife") // Without this, Android cuts the connection when the phone sleeps.
 @Composable
 fun Permissions(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val power = context.getSystemService(PowerManager::class.java)
-    var free by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
-    val notifications = context.getSystemService(NotificationManager::class.java)
-    var notify by remember { mutableStateOf(notifications.areNotificationsEnabled()) }
+    var free by remember { mutableStateOf(mayStayConnected(context)) }
+    var notify by remember { mutableStateOf(mayNotify(context)) }
     val askBattery = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) { free = power.isIgnoringBatteryOptimizations(context.packageName) }
+    ) { free = mayStayConnected(context) }
     val askNotify = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { notify = it }
@@ -431,143 +395,7 @@ fun Permissions(modifier: Modifier = Modifier) {
             }
         }
         if (!free) {
-            Button(onClick = {
-                val package_ = Uri.parse("package:${context.packageName}")
-                askBattery.launch(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, package_),
-                )
-            }) { Text("Let mail arrive while the phone sleeps") }
+            Button(onClick = { askBattery.launch(batteryPrompt(context)) }) { Text("Let mail arrive while the phone sleeps") }
         }
-    }
-}
-
-@Composable
-private fun AddAccountForm(app: ChainmailApp, chainmail: Chainmail, finished: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var address by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var servers by remember { mutableStateOf<Servers?>(null) }
-    var busy by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-
-    fun work(what: String, job: suspend () -> Unit) {
-        busy = what
-        problem = null
-        scope.launch {
-            try {
-                job()
-            } catch (e: Exception) {
-                problem = e.message ?: e.javaClass.simpleName
-            }
-            busy = null
-        }
-    }
-
-    suspend fun added() {
-        address = ""
-        password = ""
-        servers = null
-        app.changed("")
-        withContext(Dispatchers.IO) { MailService.start(app) }
-        finished()
-    }
-
-    fun finishGoogle() = work("Checking…") {
-        withContext(Dispatchers.IO) { chainmail.addGoogle(address.trim()) }
-        added()
-    }
-
-    val consent = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            finishGoogle()
-        } else {
-            // Google puts the reason, if there is one, in the reply.
-            problem = runCatching {
-                Identity.getAuthorizationClient(context)
-                    .getAuthorizationResultFromIntent(result.data)
-            }.exceptionOrNull()?.message ?: "Cancelled"
-        }
-    }
-
-    Column(
-        Modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            address,
-            { address = it; servers = null },
-            Modifier.fillMaxWidth(),
-            label = { Text("Email address") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val ready = busy == null && address.contains('@')
-            Button(enabled = ready, onClick = {
-                work("Asking Google…") {
-                    val asked = Identity.getAuthorizationClient(context)
-                        .authorize(Vault.mailAccess(address.trim()))
-                    val result = suspendCancellableCoroutine { done ->
-                        asked.addOnSuccessListener { done.resume(it) }
-                            .addOnFailureListener { done.resumeWithException(it) }
-                    }
-                    val prompt = result.pendingIntent
-                    if (result.hasResolution() && prompt != null) {
-                        consent.launch(IntentSenderRequest.Builder(prompt.intentSender).build())
-                    } else {
-                        finishGoogle()
-                    }
-                }
-            }) { Text("Gmail") }
-            OutlinedButton(enabled = ready, onClick = {
-                work("Looking up the servers…") {
-                    servers = withContext(Dispatchers.IO) { findServers(address.trim()) }
-                        ?: Servers(address.trim(), "", 993u, "", 465u, true)
-                }
-            }) { Text("Other") }
-        }
-        servers?.let { found ->
-            // Shown before the password is sent, because lookups can be forged.
-            OutlinedTextField(
-                found.imapHost,
-                { servers = found.copy(imapHost = it.trim()) },
-                Modifier.fillMaxWidth(),
-                label = { Text("Incoming server, port ${found.imapPort}") },
-                singleLine = true,
-            )
-            OutlinedTextField(
-                found.smtpHost,
-                { servers = found.copy(smtpHost = it.trim()) },
-                Modifier.fillMaxWidth(),
-                label = { Text("Outgoing server, port ${found.smtpPort}") },
-                singleLine = true,
-            )
-            OutlinedTextField(
-                password,
-                { password = it },
-                Modifier.fillMaxWidth(),
-                label = { Text("Password") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            )
-            Button(
-                enabled = busy == null && password.isNotEmpty() && found.imapHost.isNotEmpty() &&
-                    found.smtpHost.isNotEmpty(),
-                onClick = {
-                    work("Signing in…") {
-                        withContext(Dispatchers.IO) {
-                            chainmail.addPassword(address.trim(), password, found)
-                        }
-                        added()
-                    }
-                },
-            ) { Text("Sign in") }
-        }
-        busy?.let { Text(it) }
-        problem?.let { Problem(it) }
     }
 }

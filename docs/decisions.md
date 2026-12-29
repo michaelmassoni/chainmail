@@ -139,6 +139,13 @@
   from battery limits, or it cuts the connection while the phone sleeps.
 - **A check every 15 minutes** as well, because a dead connection looks like a quiet one to a
   sleeping phone. It leaves out accounts whose password was refused.
+- **The first start is guided:** welcome, notifications, running in the background, the account, a name, and
+  then another account or the inbox. What Android already allows is skipped, and "Not now" is respected:
+  after that only the settings offer it. Closed halfway, it picks up again at the next start. "Add an
+  account" in the settings uses the same pages.
+- **One button signs in.** The address decides: Gmail, or a domain whose mail Google runs, goes to Google's
+  page, and the rest to a password page showing the servers it will be sent to.
+- **The password box isn't Material's newest,** which gives accessibility services the typed password in full.
 - **Gmail** uses Google Play services, because Google no longer allows the desktop's browser method on
   Android. It keeps the sign-in; Chainmail only ever holds short-lived tokens.
 - **Passwords** are encrypted with a key in Android's Keystore, and left out of backups.

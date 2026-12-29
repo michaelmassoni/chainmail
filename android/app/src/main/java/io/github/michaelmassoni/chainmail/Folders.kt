@@ -12,6 +12,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -96,6 +97,7 @@ fun FolderDialog(model: Model, change: FolderChange) {
                         enabled = !busy,
                         label = { Text("Name") },
                         singleLine = true,
+                        shape = MaterialTheme.shapes.large,
                         keyboardOptions = KeyboardOptions(
                             KeyboardCapitalization.Sentences,
                             imeAction = ImeAction.Done,

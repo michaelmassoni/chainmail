@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import java.time.Instant
 import java.time.ZoneId
@@ -96,8 +97,9 @@ sealed interface FolderChange {
 }
 
 /** What's on screen. Everything slow happens in the core, off the main thread. */
-class Model(application: Application) : AndroidViewModel(application) {
+class Model(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
     val app = application as ChainmailApp
+    val setup = Setup(this, viewModelScope, saved)
 
     var screen by mutableStateOf(Screen.MAIL)
     var accounts by mutableStateOf<List<AccountInfo>?>(null)

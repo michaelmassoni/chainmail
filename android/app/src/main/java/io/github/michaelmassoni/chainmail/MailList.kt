@@ -110,7 +110,9 @@ fun MailList(model: Model) {
                 if (search != null) Filters(model, search)
                 Trouble(model)
                 if (search == null) Coming(model)
-                Permissions(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                if (!model.setup.declined) {
+                    Permissions(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
                 PullToRefreshBox(model.refreshing, model::refresh, Modifier.weight(1f)) {
                     Conversations(model, inside.calculateBottomPadding())
                 }
