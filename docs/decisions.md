@@ -15,6 +15,8 @@
 - **Icons** are from Lucide, picked by hand and built into the app (`desktop/data/symbolic`), with
   Adwaita's for small arrows and the like. They don't come from the system theme: loading
   Papirus slows startup (measured in Jotdown, see `desktop/src/desktop.rs`).
+- **The app icon** is an envelope whose flap is closed by a chain, on the pale blue that Tessera's apps use by
+  default. On Android the background is a colour of its own, so the launcher picks the shape.
 - **Reading pane:** a conversation is a short list of its messages above the chosen one, rather
   than every message stacked in one long page. Stacking web views needs scripts to measure their
   height and breaks scrolling; this way scripts stay fully off.

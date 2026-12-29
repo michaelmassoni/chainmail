@@ -89,6 +89,11 @@ out of your home folder. Trying the app without a phone is in [android-testing.m
     build-aux/release-android.sh --build                                    # release key
     build-aux/release-android.sh                                            # and publish
 
+The launcher icon is drawn in `android/icon/`. After changing it, render both files again:
+
+    for v in foreground monochrome; do nix run nixpkgs#resvg -- -w 432 -h 432 android/icon/$v.svg \
+      android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_$v.png; done
+
 ### Releasing
 
 1. Raise `appVersion`, build with `--build`, and test that file.
