@@ -145,6 +145,11 @@
   account" in the settings uses the same pages.
 - **One button signs in.** The address decides: Gmail, or a domain whose mail Google runs, goes to Google's
   page, and the rest to a password page showing the servers it will be sent to.
+- **Gmail works with an app password too,** because Google's sign-in only lets in the account that owns the
+  released app's client. It's offered once Google's sign-in fails. Being turned away by Google and closing
+  its page look the same to the app, so the text covers both.
+- **Gmail means Gmail's servers,** however the account signs in: they file sent mail themselves and keep one
+  message in several folders.
 - **The password box isn't Material's newest,** which gives accessibility services the typed password in full.
 - **Gmail** uses Google Play services, because Google no longer allows the desktop's browser method on
   Android. It keeps the sign-in; Chainmail only ever holds short-lived tokens.

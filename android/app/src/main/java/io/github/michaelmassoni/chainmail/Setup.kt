@@ -76,6 +76,14 @@ class Setup(
     var stranger by mutableStateOf(false)
         private set
 
+    /** Google's sign-in didn't work out, so there's another way in to offer. */
+    var refused by mutableStateOf(false)
+        private set
+
+    /** Signing in to Gmail with an app password, which needs nothing from Google Cloud. */
+    var appPassword by mutableStateOf(false)
+        private set
+
     /** Google's own page, to be opened by the screen. */
     var consent by mutableStateOf<PendingIntent?>(null)
     private var job: Job? = null
@@ -96,6 +104,7 @@ class Setup(
         when {
             // Android stopped the app, perhaps while a password was being looked up elsewhere.
             before != null && before < SetupPage.ADDRESS -> show(before)
+            before == SetupPage.PASSWORD && saved.get<Boolean>(APP) == true -> useAppPassword()
             before in SIGNING_IN && address.isNotBlank() -> show(SetupPage.ADDRESS)
             some -> show(SetupPage.ACCOUNTS)
             choices.getBoolean(FINISHED, false) -> start()
@@ -123,6 +132,7 @@ class Setup(
         address = text
         problem = null
         stranger = false
+        refused = false
         saved[ADDRESS] = text
     }
 
@@ -195,11 +205,25 @@ class Setup(
             found = servers != null
             this.servers = servers ?: Servers(who, "", 993u, "", 465u, true)
             password = ""
+            appPassword = false
+            saved[APP] = false
             show(SetupPage.PASSWORD)
         }
     }
 
     fun google() = work("Asking Google…") { askGoogle() }
+
+    fun useAppPassword() {
+        val who = address.trim()
+        servers = Servers(who, "imap.gmail.com", 993u, "smtp.gmail.com", 465u, true)
+        found = true
+        password = ""
+        appPassword = true
+        stranger = false
+        refused = false
+        saved[APP] = true
+        show(SetupPage.PASSWORD)
+    }
 
     private suspend fun askGoogle() {
         busy = "Asking Google…"
@@ -211,6 +235,7 @@ class Setup(
             }
         } catch (e: ApiException) {
             // Its own words are "Cannot find a matching credential".
+            refused = e.statusCode != CommonStatusCodes.NETWORK_ERROR
             if (e.statusCode != CommonStatusCodes.CANCELED) throw e
             stranger = true
             error("This phone doesn't have ${address.trim()} as a Google account yet. Add it, then try again.")
@@ -222,10 +247,13 @@ class Setup(
     /** Back from Google's page, perhaps after Android stopped the app behind it. */
     fun answered(allowed: Boolean, reply: Intent?) {
         if (allowed) return work("Signing in…") { addGoogle() }
-        // Google puts the reason, if there is one, in the reply.
-        problem = runCatching {
+        // Being turned away by Google and closing its page look the same from here.
+        val why = runCatching {
             Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(reply)
-        }.exceptionOrNull()?.message ?: "Google's sign-in was cancelled."
+        }.exceptionOrNull() as? ApiException
+        refused = why?.statusCode != CommonStatusCodes.NETWORK_ERROR
+        problem = why?.takeIf { it.statusCode != CommonStatusCodes.CANCELED }?.message
+            ?: "Google's sign-in didn't finish."
     }
 
     private suspend fun addGoogle() {
@@ -245,7 +273,8 @@ class Setup(
         work("Signing in…") {
             committed = true
             val mail = app.mail.filterNotNull().first()
-            val secret = password
+            // Google shows app passwords in groups of four, with spaces that aren't part of them.
+            val secret = if (appPassword) password.filterNot(Char::isWhitespace) else password
             withContext(Dispatchers.IO) { mail.addPassword(address.trim(), secret, to) }
             added()
         }
@@ -286,6 +315,7 @@ class Setup(
         busy = what
         problem = null
         stranger = false
+        refused = false
         val mine = ++turn
         job = scope.launch {
             val failure = runCatching { task() }.exceptionOrNull()
@@ -302,6 +332,7 @@ class Setup(
         const val DECLINED = "permissions-declined"
         const val PAGE = "setup-page"
         const val ADDRESS = "setup-address"
+        const val APP = "setup-app-password"
         val GMAIL = setOf("gmail.com", "googlemail.com")
         val SIGNING_IN = setOf(SetupPage.ADDRESS, SetupPage.PASSWORD)
     }

@@ -195,8 +195,15 @@ impl Account {
         self.address.to_lowercase()
     }
 
-    pub fn is_google(&self) -> bool {
-        self.login == Login::Google
+    /// Whether Gmail runs it, however it signs in: Gmail files what it sends by itself, and keeps
+    /// one message in several folders.
+    pub fn is_gmail(&self) -> bool {
+        match &self.login {
+            Login::Google => true,
+            Login::Password { imap, .. } => ["imap.gmail.com", "imap.googlemail.com"]
+                .iter()
+                .any(|host| imap.host.eq_ignore_ascii_case(host)),
+        }
     }
 }
 
@@ -312,6 +319,30 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn gmail_is_gmail_with_an_app_password_too() {
+        let account = |login| Account {
+            address: "ann@example.com".into(),
+            login,
+            settings: Settings::default(),
+        };
+        let password = |host: &str| {
+            let server = Server {
+                host: host.into(),
+                port: 993,
+                security: Security::Tls,
+            };
+            Login::Password {
+                username: "ann@example.com".into(),
+                imap: server.clone(),
+                smtp: server,
+            }
+        };
+        assert!(account(Login::Google).is_gmail());
+        assert!(account(password("IMAP.gmail.com")).is_gmail());
+        assert!(!account(password("imap.example.com")).is_gmail());
+    }
 
     #[test]
     fn accounts_survive_a_round_trip_and_stay_private() {

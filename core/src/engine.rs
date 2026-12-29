@@ -174,7 +174,7 @@ impl Engine {
         let (commands, receiver) = unbounded_channel();
         let worker = Connection {
             id: id.clone(),
-            google: account.is_google(),
+            google: account.is_gmail(),
             connect,
             store: self.store.clone(),
             events: self.events.clone(),
@@ -185,7 +185,7 @@ impl Engine {
         let task = self.runtime.spawn(worker.run(receiver));
         let outbox = Outbox {
             account: id.clone(),
-            files_itself: account.is_google(),
+            files_itself: account.is_gmail(),
             connect: mailer,
             store: self.store.clone(),
             events: self.events.clone(),
@@ -294,7 +294,7 @@ impl Engine {
         let (store, events) = (self.store.clone(), self.events.clone());
         self.runtime.spawn(async move {
             let mut imap = connect(&account, &paths).await?;
-            let (id, gmail) = (account.id(), account.is_google());
+            let (id, gmail) = (account.id(), account.is_gmail());
             let found = sync::search(&mut imap, &store, &id, gmail, &text, &filter, || {
                 let _ = events.send(Event::Changed(id.clone()));
             })

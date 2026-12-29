@@ -25,7 +25,7 @@ struct Setup {
 pub fn open(app: &Rc<App>, existing: Option<Account>) {
     let setup = Setup::new(app);
     match existing {
-        Some(a) if a.is_google() => setup.google(),
+        Some(a) if a.login == Login::Google => setup.google(),
         Some(a) => setup.servers(a),
         None => setup.choose(),
     }

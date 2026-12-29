@@ -519,7 +519,7 @@ impl Chainmail {
     pub fn accounts(&self) -> Vec<AccountInfo> {
         let info = |(n, a): (usize, &Account)| AccountInfo {
             address: a.address.clone(),
-            google: a.is_google(),
+            google: a.is_gmail(),
             name: a.settings.name.clone(),
             signature: a.settings.signature.clone(),
             any_address: a.settings.any_address,

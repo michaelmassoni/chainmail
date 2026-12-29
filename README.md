@@ -27,8 +27,8 @@ There is no calendar, address book, chat or filters, on purpose.
 
 ## Linux
 
-Run it with `nix run github:michaelmassoni/chainmail`. To connect Gmail you need your own Google
-client: see [docs/gmail-setup.md](docs/gmail-setup.md).
+Run it with `nix run github:michaelmassoni/chainmail`. Gmail needs an app
+password or your own Google client: see [docs/gmail-setup.md](docs/gmail-setup.md).
 
 ## Android
 
@@ -38,8 +38,8 @@ Needs Android 12 or newer. Install it with [Obtainium](https://obtainium.imranr.
 - **Filter APKs by regular expression:** `^chainmail-android-`
 - **Filter release titles by regular expression:** `^Chainmail Android `
 
-It does what the desktop app does, with swipes and sharing from other apps. Gmail needs Google Play
-services and [one more step](docs/gmail-setup.md#android).
+It does what the desktop app does, with swipes and sharing from other apps. Gmail needs [an app
+password](docs/gmail-setup.md), which the app helps you make.
 
 ## Status
 

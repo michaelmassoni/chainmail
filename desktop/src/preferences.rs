@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chainmail_core::accounts::{ALL_DAYS, Account, COLOURS, Login, Settings};
+use chainmail_core::accounts::{ALL_DAYS, Account, COLOURS, Settings};
 use gtk::{gio, glib};
 
 use crate::background;
@@ -323,7 +323,7 @@ fn account_group(
         )))
         .active(settings.any_address)
         // Gmail replaces addresses it doesn't know.
-        .visible(account.login != Login::Google)
+        .visible(!account.is_gmail())
         .build();
     group.add(&any);
 

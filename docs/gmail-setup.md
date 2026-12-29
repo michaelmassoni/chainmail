@@ -1,5 +1,28 @@
 # Setting up Gmail
 
+There are two ways in:
+
+- **An app password** works on Linux and Android, for almost any personal Gmail account. Start here,
+  above all on Android.
+- **Google's own sign-in** needs a client in Google Cloud. On Linux you can make your own. On Android it
+  only works for the account that owns the released app's client: see [below](#android).
+
+## With an app password
+
+1. Turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv) for the account, if
+   it's off.
+2. Make an app password at <https://myaccount.google.com/apppasswords>, signed in to the same account.
+3. Give it to Chainmail:
+   - **Android:** type your address, press Continue, and choose "Use an app password" when Google's
+     sign-in doesn't work out.
+   - **Linux:** Add Account, Another Provider, then your Gmail address and the app password.
+
+Google doesn't offer app passwords to accounts with Advanced Protection or with security keys as the only
+second step, and many work and school accounts can't use them. It cancels them when you
+change your Google password, so you'd make a new one then.
+
+## With your own Google client (Linux)
+
 Google requires every app that reads mail to have its own "client". You make one once.
 
 1. Open <https://console.cloud.google.com/auth/overview/personal> **with the Gmail account
@@ -21,12 +44,15 @@ nothing and changes no mail.
 
 ## Android
 
-The phone's own Google account is used, so there is no file to copy. In the same project, add a
+Google allows each combination of package name and signing key in one project only, and the released app's
+is taken. That project is in Personal mode, so Google's sign-in works for its owner and tells everyone else
+that access is blocked. Use an app password, or build the app with your own key (see
+[development.md](development.md)) and register that.
+
+The phone's own Google account is used, so there is no file to copy. In your project, add a
 second client under <https://console.cloud.google.com/auth/clients>:
 
 1. Choose **Android** as the application type.
 2. Package name: `io.github.michaelmassoni.Chainmail`
-3. SHA-1 certificate fingerprint of the released app:
+3. SHA-1 certificate fingerprint of the key it's signed with. The released app's is
    `B3:0A:D5:47:66:E4:85:0B:33:FC:5F:4C:66:C7:3B:EF:27:C7:F3:37`
-
-A build signed with another key, such as a debug build, needs a client with that key's fingerprint.

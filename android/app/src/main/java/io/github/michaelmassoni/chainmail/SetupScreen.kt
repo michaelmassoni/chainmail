@@ -263,19 +263,62 @@ private fun Address(setup: Setup, another: Boolean) = Page(
             go = setup::findOut,
         )
         Trouble(setup.problem)
-        AddToAndroid(setup)
+        OtherWays(setup)
     },
     buttons = { Big("Continue", setup.busy, setup.hasAddress(), setup::findOut) },
 )
 
+/** What to do when Google's sign-in doesn't work out. */
 @Composable
-private fun AddToAndroid(setup: Setup) {
+private fun OtherWays(setup: Setup) {
     val context = LocalContext.current
-    if (!setup.stranger) return
-    Small("Add a Google account to this phone") {
-        context.startActivity(
-            Intent(Settings.ACTION_ADD_ACCOUNT)
-                .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google")),
+    if (setup.stranger) {
+        Small("Add a Google account to this phone") {
+            context.startActivity(
+                Intent(Settings.ACTION_ADD_ACCOUNT)
+                    .putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google")),
+            )
+        }
+    }
+    if (!setup.refused) return
+    Hint(
+        if (setup.stranger) "Or sign in without adding it, using an app password."
+        else "Did it say access is blocked? Google only lets approved accounts sign in to Chainmail " +
+            "that way. Any other Gmail account can use an app password.",
+    )
+    FilledTonalButton(
+        onClick = setup::useAppPassword,
+        modifier = Modifier.fillMaxWidth().heightIn(min = TALL),
+        shapes = ButtonDefaults.shapesFor(TALL),
+    ) { Text("Use an app password", style = ButtonDefaults.textStyleFor(TALL)) }
+}
+
+@Composable
+private fun AppPasswordSteps(address: String) = Surface(
+    Modifier.fillMaxWidth(),
+    MaterialTheme.shapes.large,
+    MaterialTheme.colorScheme.secondaryContainer,
+) {
+    val context = LocalContext.current
+    Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        val steps = listOf(
+            "Open Google's page below, signed in as $address.",
+            "Make an app password. Call it Chainmail.",
+            "Copy the 16 letters and paste them here. Your normal password won't work.",
+        )
+        steps.forEachIndexed { n, step ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("${n + 1}", style = MaterialTheme.typography.titleMediumEmphasized)
+                Text(step, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Button(
+            onClick = { openLink(context, "https://myaccount.google.com/apppasswords") },
+            shapes = ButtonDefaults.shapes(),
+        ) { Text("Open Google's page") }
+        Dim(
+            "If Google says it isn't available, turn on 2-Step Verification for the account first. " +
+                "Some work and school accounts don't allow app passwords.",
         )
     }
 }
@@ -283,17 +326,19 @@ private fun AddToAndroid(setup: Setup) {
 @Composable
 private fun Password(setup: Setup) {
     val servers = setup.servers ?: return
+    val app = setup.appPassword
     Page(
         { Hero(R.drawable.lu_key, MaterialShapes.Cookie4Sided.toShape(), small = true) },
-        if (setup.found) "Enter your password" else "Enter your mail servers",
+        if (app) "Use an app password" else if (setup.found) "Enter your password" else "Enter your mail servers",
         if (setup.found) "For ${setup.address.trim()}"
         else "Chainmail couldn't find them for ${setup.address.trim()}. Your provider's help pages list them.",
         body = {
+            if (app) AppPasswordSteps(setup.address.trim())
             ServerCard(servers, setup.found, setup.busy == null) { setup.servers = it }
-            PasswordField(setup.password, { setup.password = it }, setup.busy == null, setup::signIn)
+            PasswordField(if (app) "App password" else "Password", setup.password, { setup.password = it }, setup.busy == null, setup::signIn)
             Trouble(setup.problem)
-            AddToAndroid(setup)
-            Hint("Some providers want an app password instead, made in their security settings.")
+            OtherWays(setup)
+            if (!app) Hint("Some providers want an app password instead, made in their security settings.")
             Small("Sign in with Google instead", setup.busy == null, setup::google)
         },
         buttons = { Big("Sign in", setup.busy, setup.canSignIn(), setup::signIn) },
@@ -587,12 +632,12 @@ fun Field(
 
 /** Not Material's own password box, which tells accessibility services what was typed. */
 @Composable
-private fun PasswordField(value: String, change: (String) -> Unit, enabled: Boolean, go: () -> Unit) {
+private fun PasswordField(label: String, value: String, change: (String) -> Unit, enabled: Boolean, go: () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     Field(
         value,
         change,
-        "Password",
+        label,
         Modifier.semantics { contentType = ContentType.Password },
         icon = R.drawable.lu_key,
         enabled = enabled,
