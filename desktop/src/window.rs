@@ -310,6 +310,7 @@ fn build(
     window.add_breakpoint(collapse(900.0));
     let narrow = collapse(600.0);
     narrow.add_setter(&panes, "collapsed", Some(&true.to_value()));
+    reader.save_space(&narrow);
     window.add_breakpoint(narrow);
 
     App {
@@ -417,6 +418,8 @@ impl App {
         action("spam", |this| this.move_chosen(Target::Spam));
         action("not-spam", |this| this.move_chosen(Target::Inbox));
         action("mark-unread", |this| this.mark_chosen(false));
+        action("star", |this| this.star(&this.chosen()));
+        action("unsubscribe", App::unsubscribe);
         action("new-folder", |this| this.new_folder(None, None, Vec::new()));
         self.connect_actions();
         self.connect_search();
@@ -566,7 +569,7 @@ impl App {
         }
         self.search
             .server
-            .set_visible(search.as_ref().is_some_and(|t| !t.is_empty()) && !self.demo);
+            .set_visible(self.search.can_ask_server() && !self.demo);
         let outgoing = search.is_none()
             && (matches!(role, Some(Role::Sent | Role::Drafts)) || view == View::Unsent);
         let mark = (current.is_none() || search.is_some()) && accounts.len() > 1;
@@ -880,6 +883,7 @@ pub fn unsent_row(message: &Outgoing) -> Thread {
         unread: matches!(message.state, OutgoingState::Failed | OutgoingState::Unsure),
         has_attachments: message.has_files,
         count: 1,
+        starred: false,
     }
 }
 

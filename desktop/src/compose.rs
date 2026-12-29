@@ -726,21 +726,30 @@ impl Composer {
     }
 
     fn send(self: &Rc<Self>) {
-        let size: u64 = self
+        let files = self
             .id
             .get()
             .and_then(|id| self.app.store.attached(id).ok())
-            .unwrap_or_default()
-            .iter()
-            .map(|(_, _, size)| size)
-            .sum();
-        if size <= compose::LARGE {
-            return self.send_now();
+            .unwrap_or_default();
+        let size: u64 = files.iter().map(|(_, _, size)| size).sum();
+        let signature = self.sender().0.settings.signature;
+        if size > compose::LARGE {
+            self.ask_first(
+                "Send Large Message?",
+                "Most mail servers refuse messages over 25 MB.",
+            );
+        } else if files.is_empty() && compose::mentions_attachment(&self.text(), &signature) {
+            self.ask_first(
+                "Forgot the Attachment?",
+                "Your message mentions one, but no file is attached.",
+            );
+        } else {
+            self.send_now();
         }
-        let dialog = adw::AlertDialog::new(
-            Some("Send Large Message?"),
-            Some("Most mail servers refuse messages over 25 MB."),
-        );
+    }
+
+    fn ask_first(self: &Rc<Self>, title: &str, text: &str) {
+        let dialog = adw::AlertDialog::new(Some(title), Some(text));
         dialog.add_responses(&[("cancel", "Cancel"), ("send", "Send Anyway")]);
         dialog.set_close_response("cancel");
         let weak = Rc::downgrade(self);
@@ -1179,7 +1188,17 @@ mod tests {
         let state = || this.store.outgoing(id).unwrap().unwrap().state;
         assert_eq!(state(), OutgoingState::Draft);
         c.to.set_text("bob@example.com");
-        c.send_now();
+        // A forgotten attachment is asked about, but only while there's none.
+        c.body.buffer().set_text("The plan is attached.");
+        let file = this.store.attached(id).unwrap()[0].0;
+        let data = this.store.files(id).unwrap().remove(0);
+        this.store.detach(id, file).unwrap();
+        press(&c, "compose.send");
+        assert_eq!(state(), OutgoingState::Draft);
+        answer(&c, "cancel");
+        assert_eq!(state(), OutgoingState::Draft);
+        this.store.attach(id, &data).unwrap();
+        press(&c, "compose.send");
         assert!(!c.window.is_visible());
         drop(c);
         let queued = this.store.outgoing(id).unwrap().unwrap();

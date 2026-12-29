@@ -11,6 +11,7 @@ mod search;
 mod select;
 mod setup;
 mod sidebar;
+mod unsubscribe;
 mod web;
 mod window;
 
@@ -42,6 +43,7 @@ menubutton.filter > button { background: alpha(currentColor, 0.1); }
 .field entry { outline: none; padding: 0 2px; }
 .suggestions > contents { padding: 0; }
 .sender-choice > button { background: none; box-shadow: none; padding-left: 2px; }
+.starred { color: #e5a50a; }
 .file { padding: 4px 6px 4px 10px; }
 row.takes-mail:drop(active) { background: alpha(@accent_bg_color, 0.35); box-shadow: none; }
 .toggle-folders { min-width: 22px; min-height: 22px; padding: 0; margin: -4px 0; }

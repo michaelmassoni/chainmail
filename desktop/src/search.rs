@@ -19,6 +19,7 @@ pub struct Search {
     pub within: RefCell<Option<View>>,
     place: gtk::MenuButton,
     unread: gtk::ToggleButton,
+    starred: gtk::ToggleButton,
     files: gtk::ToggleButton,
     hidden: gtk::ToggleButton,
     /// Under the results. What's on this computer is found as you type; the rest takes a click.
@@ -44,6 +45,7 @@ impl Search {
                 .build()
         };
         let unread = toggle("Unread", "Only unread messages");
+        let starred = toggle("Starred", "Only starred messages");
         let files = toggle("Attachments", "Only messages with attachments");
         let hidden = toggle("Spam & Trash", "Search Spam and Trash too");
         let filters = adw::WrapBox::builder()
@@ -51,7 +53,7 @@ impl Search {
             .line_spacing(6)
             .build();
         filters.append(&place);
-        for filter in [&unread, &files, &hidden] {
+        for filter in [&unread, &starred, &files, &hidden] {
             filters.append(filter);
         }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -73,6 +75,7 @@ impl Search {
             within: RefCell::default(),
             place,
             unread,
+            starred,
             files,
             hidden,
             server,
@@ -87,14 +90,21 @@ impl Search {
             .then_some(text)
     }
 
-    fn toggles(&self) -> [&gtk::ToggleButton; 3] {
-        [&self.unread, &self.files, &self.hidden]
+    /// Whether the server could find more: it needs words, or stars to look for.
+    pub fn can_ask_server(&self) -> bool {
+        self.text()
+            .is_some_and(|text| !text.is_empty() || self.starred.is_active())
+    }
+
+    fn toggles(&self) -> [&gtk::ToggleButton; 4] {
+        [&self.unread, &self.starred, &self.files, &self.hidden]
     }
 
     pub fn filter(&self) -> Filter {
         Filter {
             within: *self.within.borrow(),
             unread: self.unread.is_active(),
+            starred: self.starred.is_active(),
             files: self.files.is_active(),
             hidden: self.hidden.is_active(),
             keep: None,
@@ -457,6 +467,7 @@ const KEYS: &[(&str, Keys)] = &[
             ("Delete", "Delete", action!("win.delete")),
             ("exclam", "Mark as spam", action!("win.spam")),
             ("u", "Mark as unread", action!("win.mark-unread")),
+            ("s", "Star, or remove the star", action!("win.star")),
             ("Menu", "Show the menu", Key::Elsewhere),
             ("x", "Start or stop selecting", action!("win.select")),
             (

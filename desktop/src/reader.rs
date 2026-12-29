@@ -8,6 +8,7 @@ use gtk::{gio, glib, pango};
 use satchel_core::accounts::is_public_domain;
 use satchel_core::message;
 use satchel_core::store::{Store, StoredMessage, View};
+use satchel_core::unsubscribe::{self, Way};
 
 use crate::attachment;
 use crate::list::subject;
@@ -23,6 +24,11 @@ pub struct Reader {
     messages_scroll: gtk::ScrolledWindow,
     from: gtk::MenuButton,
     from_label: gtk::Label,
+    unsubscribe: gtk::Button,
+    star: gtk::Button,
+    unread: gtk::Button,
+    more: gtk::MenuButton,
+    narrow_menu: gio::Menu,
     details: gtk::Label,
     attachments: adw::WrapBox,
     buttons: gtk::Box,
@@ -99,7 +105,17 @@ impl Reader {
             .build();
         head.append(&title);
         head.append(&messages_scroll);
-        head.append(&from);
+        let unsubscribe = gtk::Button::builder()
+            .label("Unsubscribe")
+            .action_name("win.unsubscribe")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        from.set_hexpand(true);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&from);
+        line.append(&unsubscribe);
+        head.append(&line);
         head.append(&details);
         head.append(&attachments);
         head.append(&images);
@@ -152,11 +168,6 @@ impl Reader {
         for (icon, text, action) in [
             ("satchel-archive-symbolic", "Archive", "win.archive"),
             ("satchel-trash-symbolic", "Delete", "win.delete"),
-            (
-                "satchel-unread-symbolic",
-                "Mark as Unread",
-                "win.mark-unread",
-            ),
         ] {
             buttons.append(
                 &gtk::Button::builder()
@@ -166,25 +177,39 @@ impl Reader {
                     .build(),
             );
         }
+        let unread = gtk::Button::builder()
+            .icon_name("satchel-unread-symbolic")
+            .tooltip_text("Mark as Unread")
+            .action_name("win.mark-unread")
+            .build();
+        buttons.append(&unread);
+        let star = gtk::Button::builder().action_name("win.star").build();
+        buttons.append(&star);
         let move_to = gtk::MenuButton::builder()
             .icon_name("satchel-folder-symbolic")
             .tooltip_text("Move to Folder")
             .build();
         buttons.append(&move_to);
-        let more = gio::Menu::new();
-        for (label, action) in [("Mark as Spam", "win.spam"), ("Not Spam", "win.not-spam")] {
-            let item = gio::MenuItem::new(Some(label), Some(action));
-            item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-            more.append_item(&item);
-        }
-        more.append(Some("Save as File…"), Some("win.save-message"));
-        buttons.append(
-            &gtk::MenuButton::builder()
-                .icon_name("satchel-more-symbolic")
-                .tooltip_text("More")
-                .menu_model(&more)
-                .build(),
-        );
+        let more_menu = |narrow: bool| {
+            let menu = gio::Menu::new();
+            if narrow {
+                menu.append(Some("Mark as Unread"), Some("win.mark-unread"));
+            }
+            for (label, action) in [("Mark as Spam", "win.spam"), ("Not Spam", "win.not-spam")] {
+                let item = gio::MenuItem::new(Some(label), Some(action));
+                item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+                menu.append_item(&item);
+            }
+            menu.append(Some("Save as File…"), Some("win.save-message"));
+            menu
+        };
+        let more = gtk::MenuButton::builder()
+            .icon_name("satchel-more-symbolic")
+            .tooltip_text("More")
+            .menu_model(&more_menu(false))
+            .build();
+        buttons.append(&more);
+        let narrow_menu = more_menu(true);
         header.pack_start(&buttons);
         view.add_top_bar(&header);
         view.set_content(Some(&stack));
@@ -198,6 +223,11 @@ impl Reader {
             messages_scroll,
             from,
             from_label,
+            unsubscribe,
+            star,
+            unread,
+            more,
+            narrow_menu,
             details,
             attachments,
             buttons,
@@ -229,6 +259,12 @@ impl Reader {
             }
         });
         reader
+    }
+
+    /// In a narrow window not every button fits, so one moves into the menu.
+    pub fn save_space(&self, narrow: &adw::Breakpoint) {
+        narrow.add_setter(&self.unread, "visible", Some(&false.to_value()));
+        narrow.add_setter(&self.more, "menu-model", Some(&self.narrow_menu.to_value()));
     }
 
     pub fn load_images(&self) {
@@ -279,6 +315,7 @@ impl Reader {
         let Some(newest) = list.last().cloned() else {
             return self.clear();
         };
+        self.show_star(list.iter().any(|m| m.starred));
         let same = {
             let shown = self.shown.borrow();
             shown.len() == list.len() && shown.iter().zip(&list).all(|(a, b)| a.id == b.id)
@@ -307,6 +344,26 @@ impl Reader {
             .select_row(self.messages.row_at_index(choose as i32).as_ref());
         self.scroll_to_chosen();
         self.show_message(&message);
+    }
+
+    fn show_star(&self, starred: bool) {
+        let (icon, text) = if starred {
+            ("satchel-starred-symbolic", "Remove Star")
+        } else {
+            ("satchel-star-symbolic", "Star")
+        };
+        self.star.set_icon_name(icon);
+        self.star.set_tooltip_text(Some(text));
+        if starred {
+            self.star.add_css_class("starred");
+        } else {
+            self.star.remove_css_class("starred");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_starred(&self) -> bool {
+        self.star.has_css_class("starred")
     }
 
     /// Brings the chosen message into view in a long conversation, once the rows have a size.
@@ -356,10 +413,19 @@ impl Reader {
                 .append(&attachment::button(&self.store, m.id, a));
         }
         let remote = body.html.as_deref().is_some_and(message::has_remote_images);
+        let spam = self.store.is_spam(m.id).unwrap_or(true);
+        // Answering spam only tells its sender that someone is there.
+        let way = unsubscribe::way(&raw).filter(|_| !spam);
+        self.unsubscribe.set_visible(way.is_some());
+        self.unsubscribe.set_tooltip_text(way.map(|way| match way {
+            Way::Ask(_) => "Leave this mailing list",
+            Way::Page(_) => "Leave this mailing list on its website",
+            Way::Write(_) => "Leave this mailing list by sending a message",
+        }));
         // Trust in a sender means nothing if this isn't really from them.
         let trusted = self.preferences.borrow().loads_images(&m.from_address)
             && !message::looks_forged(&raw)
-            && !self.store.is_spam(m.id).unwrap_or(true);
+            && !spam;
         self.images.set_visible(remote && !trusted);
         self.load.set_menu_model(Some(&trust_menu(&m.from_address)));
         match &body.html {

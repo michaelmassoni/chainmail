@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +69,7 @@ import uniffi.satchel_ffi.Attachment
 import uniffi.satchel_ffi.Body
 import uniffi.satchel_ffi.Message
 import uniffi.satchel_ffi.Piece
+import uniffi.satchel_ffi.Unsubscribe
 import uniffi.satchel_ffi.allowed
 
 /** Earlier messages beyond this many are folded away until asked for. */
@@ -121,7 +124,15 @@ fun Reader(model: Model, opened: Opened) {
                     key(message.id) {
                         HorizontalDivider()
                         val current = opened.current == message.id
-                        Heading(message, current) { model.choose(message) }
+                        Heading(
+                            message,
+                            current,
+                            leave = {
+                                opened.body?.takeIf { current }?.unsubscribe?.let {
+                                    Leave(model, message, it)
+                                }
+                            },
+                        ) { model.choose(message) }
                         if (current) opened.body?.let { Contents(model, message, it) }
                     }
                 }
@@ -145,6 +156,11 @@ private fun ReaderActions(model: Model, opened: Opened) {
         IconButton(onClick = { act(Action.Delete) }) {
             Icon(painterResource(R.drawable.lu_trash), "Delete")
         }
+    }
+    val starred = opened.messages.any { it.starred }
+    IconButton(onClick = { model.setStarred(listOf(opened.chosen()), !starred) }) {
+        if (starred) Icon(painterResource(R.drawable.lu_starred), "Remove star", tint = STAR)
+        else Icon(painterResource(R.drawable.lu_star), "Star")
     }
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -180,7 +196,12 @@ private fun ReaderActions(model: Model, opened: Opened) {
 }
 
 @Composable
-private fun Heading(message: Message, current: Boolean, choose: () -> Unit) {
+private fun Heading(
+    message: Message,
+    current: Boolean,
+    leave: @Composable () -> Unit,
+    choose: () -> Unit,
+) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val small = MaterialTheme.typography.bodySmall
     Column(
@@ -207,6 +228,7 @@ private fun Heading(message: Message, current: Boolean, choose: () -> Unit) {
                 Text("To ${message.recipients}", color = dim, style = small)
             }
             Text(fullDate(message.date), color = dim, style = small)
+            leave()
         } else {
             Text(
                 message.preview,
@@ -217,6 +239,34 @@ private fun Heading(message: Message, current: Boolean, choose: () -> Unit) {
             )
         }
     }
+}
+
+/** Leaves the mailing list, in whichever way its sender offers. */
+@Composable
+private fun Leave(model: Model, message: Message, way: Unsubscribe) {
+    val context = LocalContext.current
+    var asking by remember { mutableStateOf(false) }
+    TextButton(
+        onClick = {
+            when (way) {
+                is Unsubscribe.Ask -> asking = true
+                is Unsubscribe.Page -> openLink(context, way.link)
+                is Unsubscribe.Write -> model.unsubscribeByMail(message)
+            }
+        },
+        // In line with the text above it.
+        Modifier.offset(x = (-12).dp),
+    ) { Text("Unsubscribe") }
+    if (!asking || way !is Unsubscribe.Ask) return
+    AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text("Unsubscribe?") },
+        text = { Text("Satchel will ask ${way.site} to take you off its mailing list.") },
+        confirmButton = {
+            TextButton(onClick = { asking = false; model.unsubscribe(message) }) { Text("Unsubscribe") }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+    )
 }
 
 private fun fullDate(seconds: Long): String = Instant.ofEpochSecond(seconds)

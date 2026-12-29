@@ -60,6 +60,7 @@ class Search(val place: Place) {
     var text by mutableStateOf("")
     var everywhere by mutableStateOf(false)
     var unread by mutableStateOf(false)
+    var starred by mutableStateOf(false)
     var files by mutableStateOf(false)
 
     /** Spam and Trash too, when looking everywhere. */
@@ -70,13 +71,14 @@ class Search(val place: Place) {
     var server by mutableStateOf(OnServer.READY)
 
     /** The same for as long as the same thing is being looked for. */
-    fun wanted() = listOf(text.trim(), everywhere, unread, files, hidden)
+    fun wanted() = listOf(text.trim(), everywhere, unread, starred, files, hidden)
 
-    fun isEmpty() = text.isBlank() && !unread && !files
+    fun isEmpty() = text.isBlank() && !unread && !starred && !files
 
     fun narrowed(reading: Opened?) = Narrowed(
         within = if (everywhere) null else place,
         unread = unread,
+        starred = starred,
         files = files,
         hidden = everywhere && hidden,
         keep = reading?.let { Reading(it.account, it.thread) },
@@ -186,6 +188,11 @@ private fun SelectBar(model: Model, selected: List<Listed>, scroll: TopAppBarScr
             }
             Menu(R.drawable.lu_more, "More") { choice ->
                 choice("Select all", R.drawable.lu_select_all, model::selectAll)
+                val starred = selected.all { it.c.starred }
+                choice(
+                    if (starred) "Remove star" else "Star",
+                    if (starred) R.drawable.lu_star else R.drawable.lu_starred,
+                ) { model.setStarred(chosen, !starred) }
                 if (unread) {
                     choice("Mark as unread", R.drawable.lu_unread) { model.setUnread(chosen, true) }
                 }
@@ -280,6 +287,7 @@ fun Filters(model: Model, search: Search) = Row(
     chip(model.title(search.place), !search.everywhere) { search.everywhere = false }
     chip("Everywhere", search.everywhere) { search.everywhere = true }
     chip("Unread", search.unread) { search.unread = !search.unread }
+    chip("Starred", search.starred) { search.starred = !search.starred }
     chip("Attachments", search.files) { search.files = !search.files }
     if (search.everywhere) {
         chip("Spam & Trash", search.hidden) { search.hidden = !search.hidden }
@@ -306,7 +314,7 @@ fun SearchEnd(model: Model, search: Search) = Column(
     if (!search.everywhere) {
         TextButton(onClick = { search.everywhere = true }) { Text("Search everywhere") }
     }
-    if (search.text.isNotBlank()) {
+    if (search.text.isNotBlank() || search.starred) {
         when (search.server) {
             OnServer.READY -> TextButton(onClick = { model.searchServer(search) }) {
                 Text("Search older mail on the server")

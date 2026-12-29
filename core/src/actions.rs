@@ -1,4 +1,4 @@
-//! Tells the server what you've done: read marks and moves. Everything waits in the store's
+//! Tells the server what you've done: read marks, stars and moves. Everything waits in the store's
 //! queue until the server has confirmed it, so it survives restarts and being offline, and every
 //! step can safely be repeated if a connection drops part-way.
 
@@ -39,7 +39,7 @@ async fn perform<S: Stream>(
 ) -> Result<()> {
     let target = match batch.change {
         Change::Move(target) => Some(find(imap, store, account, target).await?),
-        Change::Seen(_) => None,
+        Change::Seen(_) | Change::Starred(_) => None,
     };
     let now = imap.select(&batch.name).await?;
     if batch.uid_validity != now.uid_validity {
@@ -53,9 +53,13 @@ async fn perform<S: Stream>(
             let places = imap.uid_move(&uids, &name).await?;
             lock(store).moved(batch, id, places)
         }
-        (Change::Seen(seen), _) => {
-            let sign = if seen { '+' } else { '-' };
-            imap.command(&format!("UID STORE {uids} {sign}FLAGS.SILENT (\\Seen)"))
+        (Change::Seen(on) | Change::Starred(on), _) => {
+            let sign = if on { '+' } else { '-' };
+            let mark = match batch.change {
+                Change::Starred(_) => "\\Flagged",
+                _ => "\\Seen",
+            };
+            imap.command(&format!("UID STORE {uids} {sign}FLAGS.SILENT ({mark})"))
                 .await?;
             lock(store).finish(batch)
         }

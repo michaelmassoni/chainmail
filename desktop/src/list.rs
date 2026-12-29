@@ -56,6 +56,7 @@ mod imp {
         pub dot: gtk::Box,
         pub from: gtk::Label,
         pub count: gtk::Label,
+        pub star: gtk::Image,
         pub clip: gtk::Image,
         pub date: gtk::Label,
         pub subject: gtk::Label,
@@ -105,11 +106,15 @@ mod imp {
             self.clip.set_icon_name(Some("satchel-attachment-symbolic"));
             self.clip.set_pixel_size(12);
             self.clip.add_css_class("dim-label");
+            self.star.set_icon_name(Some("satchel-starred-symbolic"));
+            self.star.set_pixel_size(12);
+            self.star.add_css_class("starred");
             self.account.set_valign(gtk::Align::Center);
 
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             top.append(&self.dot);
             top.append(&self.from);
+            top.append(&self.star);
             top.append(&self.clip);
             top.append(&self.count);
             top.append(&self.date);
@@ -205,6 +210,7 @@ impl Row {
         w.count.set_text(&t.count.to_string());
         w.count.set_visible(t.count > 1);
         w.clip.set_visible(t.has_attachments);
+        w.star.set_visible(t.starred);
         w.dot.set_visible(t.unread);
         for label in [&w.from, &w.subject] {
             if t.unread {
@@ -216,13 +222,14 @@ impl Row {
         // The dot and the bold text say nothing to a screen reader.
         if let Some(line) = w.item.upgrade() {
             let unread = if t.unread { "Unread, " } else { "" };
+            let star = if t.starred { ", starred" } else { "" };
             let files = if t.has_attachments {
                 ", has attachments"
             } else {
                 ""
             };
             let label = format!(
-                "{unread}{who}, {}, {}{files}",
+                "{unread}{who}, {}, {}{star}{files}",
                 subject(&t.subject),
                 short_date(t.date)
             );

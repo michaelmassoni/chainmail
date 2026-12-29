@@ -4,6 +4,7 @@
 use satchel_core::accounts::Account;
 use satchel_core::compose::{self, Draft, File};
 use satchel_core::store::{Outgoing, OutgoingState, View};
+use satchel_core::unsubscribe::{self, Way};
 use satchel_core::{Error, message};
 
 use crate::{Place, Problem, Result, Satchel, lock};
@@ -161,6 +162,23 @@ impl Satchel {
         self.start(account, &draft, &files, Some(&raw))
     }
 
+    /// Starts the message that leaves a mailing list, for [`Unsubscribe::Write`].
+    ///
+    /// [`Unsubscribe::Write`]: crate::Unsubscribe::Write
+    pub fn unsubscribe_letter(&self, account: String, message: i64) -> Result<Letter> {
+        let gone = || Problem::Failed("The message is no longer here".into());
+        let raw = lock(&self.store).raw(message)?.ok_or_else(gone)?;
+        let accounts = lock(&self.accounts).clone();
+        let account = accounts.iter().find(|a| a.id() == account);
+        match (account, unsubscribe::way(&raw)) {
+            (Some(account), Some(Way::Write(link))) => {
+                let draft = unsubscribe::letter(account, &raw, &link);
+                self.start(account, &draft, &[], None)
+            }
+            _ => Err(gone()),
+        }
+    }
+
     /// Opens a draft or unsent message again. If it was waiting to be sent, it no longer is.
     pub fn edit(&self, id: i64) -> Result<Letter> {
         // Read first, because reopening it forgets why it wasn't sent.
@@ -266,6 +284,13 @@ impl Satchel {
     pub fn discard(&self, id: i64) -> Result<()> {
         lock(&self.store).discard(id)?;
         Ok(())
+    }
+
+    /// It speaks of an attachment, and has none.
+    pub fn lacks_attachment(&self, id: i64, typed: Typed) -> Result<bool> {
+        let signature = self.sender(&typed.from)?.settings.signature;
+        Ok(compose::mentions_attachment(&typed.body, &signature)
+            && lock(&self.store).attached(id)?.is_empty())
     }
 
     /// Finishes it. As with `act`, it doesn't go until `settle`, and `undo` makes it a draft again.

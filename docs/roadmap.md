@@ -1,6 +1,6 @@
 # Roadmap
 
-Both apps do everything first planned (desktop 0.1.0, Android 0.8.0, 2026-12-29). What they do is in
+Both apps do everything first planned (desktop 0.1.0, Android 0.9.0, 2026-12-29). What they do is in
 the [README](../README.md), and why in [decisions.md](decisions.md).
 
 ## Now
@@ -8,6 +8,7 @@ the [README](../README.md), and why in [decisions.md](decisions.md).
 
 ## Not yet tried by hand
 - Against real Gmail: creating, renaming and moving folders, and emptying older spam, from the phone
+- Unsubscribing from a real list, in both apps
 - On the desktop: making a folder from the "Move to" menu
 - Either app with a screen reader. "Can't connect to a11y bus" in the terminal only means the desktop
   has accessibility turned off

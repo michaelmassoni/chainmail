@@ -14,6 +14,8 @@ use crate::{Error, Result};
 /// Most servers stop at 25 MB, and attachments grow by a third on the way.
 pub const LARGE: u64 = 18_000_000;
 
+const FORWARDED: &str = "---------- Forwarded message ----------";
+
 /// A message being written. The address fields hold whatever has been typed so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,6 +62,30 @@ pub struct Built {
     pub raw: Vec<u8>,
     pub recipients: Vec<String>,
     pub message_id: String,
+}
+
+/// Whether what you wrote speaks of an attachment, for asking when there is none. What you're
+/// answering or forwarding doesn't count, and neither does your signature.
+pub fn mentions_attachment(body: &str, signature: &str) -> bool {
+    const WORDS: [&str; 6] = [
+        "attach",
+        "attached",
+        "attaching",
+        "attachment",
+        "attachments",
+        "enclosed",
+    ];
+    let written = body.split(FORWARDED).next().unwrap_or_default();
+    let signature = signature.trim();
+    let end = written.rfind(signature).filter(|_| !signature.is_empty());
+    let (before, after) = written.split_at(end.unwrap_or(written.len()));
+    let after = after.strip_prefix(signature).unwrap_or(after);
+    before
+        .lines()
+        .chain(after.lines())
+        .filter(|line| !line.starts_with('>'))
+        .flat_map(|line| line.split(|c: char| !c.is_alphanumeric()))
+        .any(|word| WORDS.iter().any(|w| w.eq_ignore_ascii_case(word)))
 }
 
 /// Builds the message. `message_id` is reused when sending the same thing again, so that mail
@@ -411,7 +437,7 @@ fn is_mine(account: &Account, address: &str) -> bool {
 
 /// The address a message was sent to, if the account can send from it; otherwise the account's.
 /// With a catch-all domain this is how a reply comes from the address the other person knows.
-fn sent_to(account: &Account, raw: &[u8]) -> String {
+pub(crate) fn sent_to(account: &Account, raw: &[u8]) -> String {
     let mine = |list: Vec<String>| {
         let mut list = list.into_iter();
         let mut found = list.find(|a| is_mine(account, a) && a.parse::<Address>().is_ok())?;
@@ -524,7 +550,7 @@ pub fn forward(account: &Account, raw: &[u8], when: &str) -> Draft {
         .map(|m| join(&people(m.to())))
         .unwrap_or_default();
     let intro = format!(
-        "---------- Forwarded message ----------\nFrom: {}\nDate: {when}\nSubject: {}\nTo: {to}",
+        "{FORWARDED}\nFrom: {}\nDate: {when}\nSubject: {}\nTo: {to}",
         person(&meta.from_name, &meta.from_address),
         meta.subject,
     );
@@ -689,6 +715,26 @@ pub fn complete(text: &str, cursor: usize, person: &str) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_a_forgotten_attachment() {
+        let signature = "Ann\nSee the attached terms";
+        let quote = "On Monday, Bob wrote:\n> It's attached.";
+        let signed = |text: &str| format!("{text}\n\n-- \n{signature}\n\n{quote}");
+        for text in [
+            "I've attached the plan.",
+            "See ATTACHMENT",
+            "Enclosed: two forms",
+        ] {
+            assert!(mentions_attachment(&signed(text), signature), "{text}");
+            assert!(mentions_attachment(text, ""));
+        }
+        for text in ["", "See you at nine", "Detached, reattached"] {
+            assert!(!mentions_attachment(&signed(text), signature), "{text}");
+        }
+        let forwarded = format!("FYI\n\n{FORWARDED}\nSubject: Attached\n\nIt's attached.");
+        assert!(!mentions_attachment(&forwarded, signature));
+    }
     use crate::accounts::{Login, Settings};
 
     fn account(any_address: bool) -> Account {

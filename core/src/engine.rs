@@ -18,7 +18,7 @@ use crate::outbox::Outbox;
 use crate::smtp::{self, Mailer};
 use crate::store::{Arrival, Filter, Folder, Role, Store};
 use crate::sync::Outcome;
-use crate::{Error, Result, Secret, actions, sync};
+use crate::{Error, Result, Secret, actions, sync, unsubscribe};
 
 const CHECK_EVERY: Duration = Duration::from_secs(120);
 /// How often to check the other folders while the server is watching the inbox for us.
@@ -302,6 +302,11 @@ impl Engine {
             let _ = imap.logout().await;
             Ok(found)
         })
+    }
+
+    /// Asks a mailing list's website to stop writing: see [`unsubscribe::Way::Ask`].
+    pub fn unsubscribe(&self, url: url::Url) -> JoinHandle<Result<()>> {
+        self.runtime.spawn(unsubscribe::ask(url))
     }
 
     /// Moves mail to the trash that a folder has on the server but not here.

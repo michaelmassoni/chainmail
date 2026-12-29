@@ -525,6 +525,25 @@ class Model(application: Application) : AndroidViewModel(application) {
         reload(it)
     }
 
+    fun setStarred(chosen: List<Chosen>, starred: Boolean) = withMail {
+        io { it.setStarred(chosen, starred) }
+        unselect()
+        reload(it)
+    }
+
+    /** Leaves the mailing list a message came from, once that's been agreed to. */
+    fun unsubscribe(message: Message) = withMail { mail ->
+        say("Unsubscribing…")
+        io { mail.unsubscribe(message.id) } ?: return@withMail
+        say("Unsubscribed. It can take a few days to stop.")
+    }
+
+    fun unsubscribeByMail(message: Message) = withMail { mail ->
+        val now = opened ?: return@withMail
+        val letter = io { mail.unsubscribeLetter(now.account, message.id) } ?: return@withMail
+        start(Writing(letter, reopened = false))
+    }
+
     /** Starts a message, from what another app gave or from nothing. */
     fun write(shared: Shared = Shared("", emptyList())) = withMail { mail ->
         val letter = io { mail.write(shared.link, place) } ?: return@withMail
@@ -602,16 +621,21 @@ class Model(application: Application) : AndroidViewModel(application) {
         reload(mail)
     }
 
-    fun send(w: Writing, large: Boolean = false) {
+    fun send(w: Writing, sure: Boolean = false) {
         if (w.busy) return
         if (w.copying > 0) return say("Files are still being attached")
-        if (!large && isLarge(w.files.fold(0uL) { all, f -> all + f.size })) {
+        if (!sure && isLarge(w.files.fold(0uL) { all, f -> all + f.size })) {
             w.asking = Ask.LARGE
             return
         }
         w.busy = true
         val typed = w.typed()
         withMail { mail ->
+            if (!sure && io { mail.lacksAttachment(w.id, typed) } == true) {
+                w.asking = Ask.NO_FILE
+                w.busy = false
+                return@withMail
+            }
             withContext(Dispatchers.IO) { runCatching { mail.send(w.id, typed) } }.onSuccess {
                 if (writing === w) writing = null
                 done = Done(it, "Sending…", w.id)

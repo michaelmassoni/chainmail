@@ -83,7 +83,7 @@ import uniffi.satchel_ffi.Unsent
 import uniffi.satchel_ffi.complete
 
 /** What the user is being asked about the message they're writing. */
-enum class Ask { CLOSE, DISCARD, LARGE }
+enum class Ask { CLOSE, DISCARD, LARGE, NO_FILE }
 
 /** A message being written. The core keeps a copy as it goes. */
 class Writing(letter: Letter, val reopened: Boolean) {
@@ -443,7 +443,14 @@ private fun Questions(model: Model, writing: Writing) {
             onDismissRequest = ::done,
             title = { Text("Send a large message?") },
             text = { Text("Most mail servers refuse messages over 25 MB.") },
-            confirmButton = { answer("Send anyway") { model.send(writing, large = true) } },
+            confirmButton = { answer("Send anyway") { model.send(writing, sure = true) } },
+            dismissButton = { answer("Cancel") {} },
+        )
+        Ask.NO_FILE -> AlertDialog(
+            onDismissRequest = ::done,
+            title = { Text("Forgot the attachment?") },
+            text = { Text("Your message mentions one, but no file is attached.") },
+            confirmButton = { answer("Send anyway") { model.send(writing, sure = true) } },
             dismissButton = { answer("Cancel") {} },
         )
     }

@@ -18,6 +18,7 @@ use satchel_core::imap::{self, Imap};
 use satchel_core::keyring::{self, Kind as SecretKind, Vault};
 use satchel_core::store::{Role, Store, Target, View};
 use satchel_core::sync::DAYS;
+use satchel_core::unsubscribe::{self, Way};
 use satchel_core::{Error, Secret, autoconfig, message};
 
 uniffi::setup_scaffolding!();
@@ -323,6 +324,7 @@ pub struct Conversation {
     pub unread: bool,
     pub has_attachments: bool,
     pub count: u32,
+    pub starred: bool,
 }
 
 fn conversation(t: satchel_core::store::Thread) -> Conversation {
@@ -337,6 +339,7 @@ fn conversation(t: satchel_core::store::Thread) -> Conversation {
         unread: t.unread,
         has_attachments: t.has_attachments,
         count: t.count,
+        starred: t.starred,
     }
 }
 
@@ -360,6 +363,7 @@ pub struct Message {
     pub recipients: String,
     pub preview: String,
     pub unread: bool,
+    pub starred: bool,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -378,6 +382,17 @@ pub struct Attachment {
     pub size: u64,
 }
 
+/// How to leave the mailing list a message came from.
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum Unsubscribe {
+    /// `Satchel::unsubscribe` asks this site. Check with the user first.
+    Ask { site: String },
+    /// A page to open in the browser.
+    Page { link: String },
+    /// `Satchel::unsubscribe_letter` starts a message to send.
+    Write,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Body {
     /// Empty if there is a page.
@@ -394,6 +409,7 @@ pub struct Body {
     pub attachments: Vec<Attachment>,
     /// Replying to everyone would reach more people than replying.
     pub everyone: bool,
+    pub unsubscribe: Option<Unsubscribe>,
 }
 
 /// Looks up the mail servers for an address. They're only suggestions, to be shown to the user
@@ -713,6 +729,7 @@ impl Satchel {
             recipients: m.recipients,
             preview: m.preview,
             unread: !m.seen,
+            starred: m.starred,
         };
         Ok(list.into_iter().map(message).collect())
     }
@@ -750,8 +767,17 @@ impl Satchel {
             .find(|a| a.id() == account)
             .cloned();
         let everyone = account.is_some_and(|a| !compose::reply(&a, &raw, true, "").cc.is_empty());
+        // Answering spam only tells its sender that someone is there.
+        let unsubscribe = unsubscribe::way(&raw).filter(|_| !spam).map(|w| match w {
+            Way::Ask(url) => Unsubscribe::Ask {
+                site: url.domain().unwrap_or_default().into(),
+            },
+            Way::Page(url) => Unsubscribe::Page { link: url.into() },
+            Way::Write(_) => Unsubscribe::Write,
+        });
         Ok(Body {
             everyone,
+            unsubscribe,
             text: if body.html.is_some() {
                 Vec::new()
             } else {
@@ -781,6 +807,16 @@ impl Satchel {
         })
     }
 
+    /// Asks the site in [`Unsubscribe::Ask`] to stop.
+    pub fn unsubscribe(&self, message: i64) -> Result<()> {
+        let raw = lock(&self.store).raw(message)?.unwrap_or_default();
+        let Some(Way::Ask(url)) = unsubscribe::way(&raw) else {
+            return Err(Problem::Failed("the message is no longer here".into()));
+        };
+        let task = lock(&self.engine).unsubscribe(url);
+        wait(task).map_err(|e| Problem::Failed(format!("Couldn't unsubscribe: {e}")))
+    }
+
     /// Always load remote images from an address, or from `@domain`.
     pub fn trust_images(&self, sender: String) -> Result<()> {
         let mut preferences = lock(&self.preferences);
@@ -803,6 +839,19 @@ impl Satchel {
         for c in chosen {
             changed |=
                 lock(&self.store).set_seen(&c.account, &c.thread, c.place.into(), !unread)?;
+        }
+        if changed {
+            self.check();
+        }
+        Ok(())
+    }
+
+    /// Stars the newest message of each conversation, or takes the stars off all of them.
+    pub fn set_starred(&self, chosen: Vec<Chosen>, starred: bool) -> Result<()> {
+        let mut changed = false;
+        for c in chosen {
+            let store = lock(&self.store);
+            changed |= store.set_starred(&c.account, &c.thread, c.place.into(), starred)?;
         }
         if changed {
             self.check();
@@ -1160,6 +1209,10 @@ mod tests {
         let both: Vec<Chosen> = threads.iter().map(|t| chosen(t)).collect();
         mail.set_unread(both.clone(), true).unwrap();
         assert!(listed().iter().all(|c| c.unread));
+        mail.set_starred(both.clone(), true).unwrap();
+        assert!(listed().iter().all(|c| c.starred));
+        mail.set_starred(both.clone(), false).unwrap();
+        assert!(listed().iter().all(|c| !c.starred));
         mail.read_all(inbox).unwrap();
         assert!(listed().iter().all(|c| !c.unread));
         let acted = mail.act(both, Action::Delete).unwrap().unwrap();
@@ -1191,6 +1244,7 @@ mod tests {
         let filter = search::Narrowed {
             within: None,
             unread: false,
+            starred: false,
             files: false,
             hidden: false,
             keep: None,

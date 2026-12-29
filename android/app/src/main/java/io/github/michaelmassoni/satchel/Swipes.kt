@@ -66,6 +66,7 @@ enum class Swipe(val title: String) {
     DELETE("Delete"),
     SPAM("Mark as spam"),
     READ("Mark as read or unread"),
+    STAR("Star or remove star"),
     NOTHING("Nothing"),
 }
 
@@ -73,7 +74,7 @@ enum class Swipe(val title: String) {
 data class Offer(val swipe: Swipe, val title: String, val icon: Int, val action: Action?)
 
 /** Null if it makes no sense in this folder: then the row doesn't move that way. */
-fun offer(swipe: Swipe, allowed: Allowed, unread: Boolean): Offer? = when (swipe) {
+fun offer(swipe: Swipe, allowed: Allowed, unread: Boolean, starred: Boolean): Offer? = when (swipe) {
     Swipe.MOVE -> Offer(swipe, "Move to…", R.drawable.lu_move, null)
     Swipe.ARCHIVE -> when {
         allowed.archive -> Offer(swipe, "Archive", R.drawable.lu_archive, Action.Archive)
@@ -91,6 +92,9 @@ fun offer(swipe: Swipe, allowed: Allowed, unread: Boolean): Offer? = when (swipe
     Swipe.READ ->
         if (unread) Offer(swipe, "Mark as read", R.drawable.lu_read, null)
         else Offer(swipe, "Mark as unread", R.drawable.lu_unread, null)
+    Swipe.STAR ->
+        if (starred) Offer(swipe, "Remove star", R.drawable.lu_star, null)
+        else Offer(swipe, "Star", R.drawable.lu_starred, null)
     Swipe.NOTHING -> null
 }
 

@@ -164,7 +164,7 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
             val marker = accounts.find { it.address.lowercase() == c.account }
                 ?.takeIf { mixed && accounts.size > 1 }
                 ?.let { Color(rgbOf(it.colour)) }
-            val offers = Swipe.entries.mapNotNull { offer(it, allowed, c.unread) }
+            val offers = Swipe.entries.mapNotNull { offer(it, allowed, c.unread, c.starred) }
             SwipeRow(
                 right = offers.find { it.swipe == model.swipeRight }.takeIf { !selecting },
                 left = offers.find { it.swipe == model.swipeLeft }.takeIf { !selecting },
@@ -176,6 +176,10 @@ private fun Conversations(model: Model, bottom: androidx.compose.ui.unit.Dp) {
                         action != null -> model.act(one, action)
                         chosen.swipe == Swipe.MOVE -> {
                             model.chooseFolder(one)
+                            false
+                        }
+                        chosen.swipe == Swipe.STAR -> {
+                            model.setStarred(one, !c.starred)
                             false
                         }
                         else -> {
@@ -300,6 +304,9 @@ private fun ConversationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (c.starred) {
+                Icon(painterResource(R.drawable.lu_starred), "Starred", Modifier.size(14.dp), STAR)
+            }
             if (c.hasAttachments) {
                 val clip = painterResource(R.drawable.lu_attachment)
                 Icon(clip, "Has attachments", Modifier.size(14.dp), dim)
@@ -338,6 +345,9 @@ private fun ConversationRow(
         }
     }
 }
+
+/** Amber, as stars are everywhere. */
+val STAR = Color(0xFFE5A50A)
 
 @Composable
 fun Dot(color: Color) = Box(Modifier.size(8.dp).clip(CircleShape).background(color))

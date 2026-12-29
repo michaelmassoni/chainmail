@@ -275,24 +275,30 @@ pub fn has_remote_images(html: &str) -> bool {
 
 /// The first header with this name, unfolded but otherwise as written.
 pub(crate) fn header(raw: &[u8], name: &str) -> Option<String> {
-    let mut value: Option<String> = None;
+    headers(raw, name).into_iter().next()
+}
+
+/// Every header with this name, the topmost first.
+pub(crate) fn headers(raw: &[u8], name: &str) -> Vec<String> {
+    let (mut found, mut wanted) = (Vec::<String>::new(), false);
     for line in raw.split(|b| *b == b'\n') {
         let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
         if line.is_empty() {
             break;
         }
-        if let Some(value) = &mut value {
-            if !line.starts_with([' ', '\t']) {
-                break;
+        if line.starts_with([' ', '\t']) {
+            if let Some(value) = found.last_mut().filter(|_| wanted) {
+                value.push_str(&line);
             }
-            value.push_str(&line);
-        } else if let Some((key, rest)) = line.split_once(':')
-            && key.eq_ignore_ascii_case(name)
-        {
-            value = Some(rest.to_owned());
+            continue;
         }
+        let value = line
+            .split_once(':')
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        wanted = value.is_some();
+        found.extend(value.map(|(_, rest)| rest.to_owned()));
     }
-    value
+    found
 }
 
 /// When the sender says it was written.

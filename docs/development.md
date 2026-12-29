@@ -20,6 +20,7 @@ Run everything inside the dev shell: `nix develop -c cargo ...`.
 | Telling the server about moves and marks | `core/src/actions.rs` |
 | Sending, and never twice | `core/src/outbox.rs` |
 | Reading and writing messages | `core/src/message.rs`, `core/src/compose.rs` |
+| Leaving mailing lists | `core/src/unsubscribe.rs` |
 | Accounts, preferences, account colours | `core/src/accounts.rs` |
 | Desktop: list, message, sidebar, settings | `desktop/src/list.rs`, `reader.rs`, `sidebar.rs`, `preferences.rs` |
 | What Android can call | `ffi/src/lib.rs`, `search.rs`, `writing.rs`. The Kotlin side is generated in the build |

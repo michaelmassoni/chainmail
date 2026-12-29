@@ -16,6 +16,7 @@ pub mod smtp;
 pub mod store;
 pub mod sync;
 mod tls;
+pub mod unsubscribe;
 
 pub use error::{Error, Result};
 pub use secret::Secret;

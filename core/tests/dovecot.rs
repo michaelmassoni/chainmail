@@ -399,6 +399,7 @@ async fn your_changes_reach_the_server() {
     {
         let s = store.lock().unwrap();
         s.set_seen(ANN, &one, all, true).unwrap();
+        s.set_starred(ANN, &one, all, true).unwrap();
         // The archive doesn't exist yet, so it has to be created.
         s.move_thread(ANN, &one, all, Target::Archive).unwrap();
         s.move_thread(ANN, &two, all, Target::Trash).unwrap();
@@ -408,7 +409,20 @@ async fn your_changes_reach_the_server() {
     actions::run(&mut imap, &store, ANN, fail).await.unwrap();
     assert_eq!(store.lock().unwrap().waiting().unwrap(), 0);
     assert_eq!(on_server(&server, "INBOX", "ALL").await, 2);
-    assert_eq!(on_server(&server, "Archive", "SEEN").await, 1);
+    assert_eq!(on_server(&server, "Archive", "SEEN FLAGGED").await, 1);
+    // Stars can be looked for on the server without any words.
+    {
+        let elsewhere = Mutex::new(Store::in_memory().unwrap());
+        run(&mut imap, &elsewhere, 0).await;
+        let starred = satchel_core::store::Filter {
+            starred: true,
+            ..Default::default()
+        };
+        let search = sync::search(&mut imap, &elsewhere, ANN, false, "", &starred, || {});
+        search.await.unwrap();
+        let found = elsewhere.lock().unwrap().search("", &starred).unwrap();
+        assert_eq!((found.len(), found[0].0.subject.as_str()), (1, "Message 1"));
+    }
     assert_eq!(on_server(&server, "Trash", "UNSEEN").await, 1);
 
     // The moved copies are known straight away, and a sync agrees with them.
@@ -430,6 +444,7 @@ async fn your_changes_reach_the_server() {
     {
         let s = store.lock().unwrap();
         s.set_seen(ANN, &one, view, false).unwrap();
+        s.set_starred(ANN, &one, view, false).unwrap();
         s.move_thread(ANN, &one, view, Target::Folder(inbox))
             .unwrap();
         s.release().unwrap();
@@ -438,6 +453,7 @@ async fn your_changes_reach_the_server() {
     run(&mut imap, &store, 50).await;
     assert_eq!(subjects(&store), ["Message 1", "Message 3", "Message 4"]);
     assert_eq!(on_server(&server, "INBOX", "UNSEEN").await, 3);
+    assert_eq!(on_server(&server, "INBOX", "FLAGGED").await, 0);
 }
 
 #[tokio::test]

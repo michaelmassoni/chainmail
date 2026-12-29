@@ -5,7 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use satchel_core::store::{Role, Target};
 
-use crate::list::Key;
+use crate::list::{Item, Key};
 use crate::window::App;
 
 /// The buttons under the list while ticking.
@@ -153,6 +153,29 @@ impl App {
     /// Marks the ticked conversations read, or whatever is chosen unread.
     pub fn mark_chosen(self: &Rc<Self>, seen: bool) {
         self.mark(&self.chosen(), seen);
+    }
+
+    /// Stars conversations, or takes the stars off if they all have one.
+    pub fn star(self: &Rc<Self>, chosen: &[Key]) {
+        let starred = !self.all_starred(chosen);
+        for (account, thread) in chosen {
+            let view = self.view_for(account, thread);
+            if let Err(e) = self.store.set_starred(account, thread, view, starred) {
+                self.alert("Couldn't Change the Star", &e.to_string());
+                break;
+            }
+        }
+        self.finish_selecting(chosen);
+        self.refresh();
+        self.engine.borrow().refresh();
+    }
+
+    pub fn all_starred(&self, keys: &[Key]) -> bool {
+        let starred = |i: &Item| {
+            i.thread.starred && keys.contains(&(i.thread.account.clone(), i.thread.thread.clone()))
+        };
+        let count = (0..self.list.len()).filter_map(|n| self.list.get(n));
+        !keys.is_empty() && count.filter(starred).count() == keys.len()
     }
 
     pub fn mark(self: &Rc<Self>, chosen: &[Key], seen: bool) {

@@ -75,7 +75,7 @@ fn main() -> satchel_core::Result<()> {
             thread: None,
             date: now - hours * 3600,
             seen,
-            flagged: false,
+            flagged: raw.contains("Are you still up for"),
             meta: &message::meta(raw.as_bytes()),
             raw: raw.as_bytes(),
         };
@@ -147,7 +147,7 @@ fn main() -> satchel_core::Result<()> {
             "Your order is on its way",
             "o1",
             "",
-            "Content-Type: text/html; charset=utf-8\r\n\r\n<div style=\"max-width:520px;margin:auto\"><img src=\"https://img.fernfield.example/logo.png\" alt=\"Fern &amp; Field\"><h1 style=\"color:#2d6a4f\">On its way</h1><p>Hi Ann, your seeds left our greenhouse this morning.</p><table style=\"width:100%;border-top:1px solid #ccc\"><tr><td>Sweet peas</td><td align=right>$4.50</td></tr><tr><td>Rainbow chard</td><td align=right>$3.80</td></tr></table><p><a href=\"https://fernfield.example/track\" style=\"background:#2d6a4f;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none\">Track parcel</a></p></div>",
+            "Authentication-Results: mx.example; dkim=pass\r\nDKIM-Signature: v=1; h=list-unsubscribe:list-unsubscribe-post; b=x\r\nList-Unsubscribe: <https://news.fernfield.example/leave?id=1>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<div style=\"max-width:520px;margin:auto\"><img src=\"https://img.fernfield.example/logo.png\" alt=\"Fern &amp; Field\"><h1 style=\"color:#2d6a4f\">On its way</h1><p>Hi Ann, your seeds left our greenhouse this morning.</p><table style=\"width:100%;border-top:1px solid #ccc\"><tr><td>Sweet peas</td><td align=right>$4.50</td></tr><tr><td>Rainbow chard</td><td align=right>$3.80</td></tr></table><p><a href=\"https://fernfield.example/track\" style=\"background:#2d6a4f;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none\">Track parcel</a></p></div>",
         ),
     )?;
     add(

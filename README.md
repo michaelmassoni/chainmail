@@ -17,6 +17,7 @@ A minimal native email app for Linux and Android: one unified inbox, and nothing
 - **Conversations, search and folders**, with recent mail kept for offline reading
 - **New mail at once**, with notifications, for as many accounts as you like
 - **Replies and forwards** that keep the original's formatting. What you write is plain text
+- **Stars, and Unsubscribe** for mailing lists that offer it
 - **Any address on your own domain** can send and receive
 - **Undo** for sending, moving and deleting, and nothing is ever deleted for good
 - **Private:** remote pictures stay blocked until you allow them, and there's no telemetry

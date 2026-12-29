@@ -197,7 +197,7 @@ pub async fn search<S: Stream>(
 ) -> Result<usize> {
     const MOST: usize = 100;
     let words = crate::store::words(text);
-    if words.is_empty() {
+    if words.is_empty() && !filter.starred {
         return Ok(0);
     }
     let mut query = String::new();
@@ -207,17 +207,23 @@ pub async fn search<S: Stream>(
     if filter.unread {
         query.push_str("UNSEEN ");
     }
+    if filter.starred {
+        query.push_str("FLAGGED ");
+    }
     if gmail {
         // Each word in quotes, so none of them acts as one of Gmail's operators.
         let mut words: Vec<String> = words.iter().map(|w| format!("\\\"{w}\\\"")).collect();
         if filter.files {
             words.push("has:attachment".into());
         }
-        query.push_str(&format!("X-GM-RAW \"{}\"", words.join(" ")));
+        if !words.is_empty() {
+            query.push_str(&format!("X-GM-RAW \"{}\"", words.join(" ")));
+        }
     } else {
         let words: Vec<String> = words.iter().map(|w| format!("TEXT \"{w}\"")).collect();
         query.push_str(&words.join(" "));
     }
+    let query = query.trim_end();
     let mut folders = lock(store).folders(account)?;
     if let Some(within) = filter.within {
         folders.retain(|f| within.includes(f));
@@ -233,7 +239,7 @@ pub async fn search<S: Stream>(
     for folder in folders {
         open(imap, store, folder.id, &folder.name).await?;
         let local = lock(store).uids(folder.id)?;
-        let mut new = imap.uid_search(&query).await?;
+        let mut new = imap.uid_search(query).await?;
         new.retain(|uid| !local.contains(uid));
         new.reverse();
         new.truncate(MOST);

@@ -100,6 +100,7 @@ impl App {
         });
         add("mark-read", |this, keys| this.mark(keys, true));
         add("mark-unread", |this, keys| this.mark(keys, false));
+        add("star", |this, keys| this.star(keys));
         add("archive", |this, keys| {
             this.move_threads(keys, Target::Archive)
         });
@@ -156,9 +157,12 @@ impl App {
             .map(|i| i.thread.unread)
             .collect();
         let roles = self.roles(keys);
+        let starred = self.all_starred(keys);
         add(section(&[
             ("Mark as Read", "mark-read", unread.contains(&true)),
             ("Mark as Unread", "mark-unread", unread.contains(&false)),
+            ("Star", "star", !starred),
+            ("Remove Star", "star", starred),
         ]));
         let folders = gio::Menu::new();
         for f in self.destinations(keys) {
@@ -359,6 +363,17 @@ mod tests {
         press("mark-read");
         assert!(!unread(1));
         assert_eq!(this.open.borrow().as_ref(), Some(&keys[3]));
+
+        // A star goes on and off without moving anything, also on what's being read.
+        let starred = |n: u32| this.list.get(n).unwrap().thread.starred;
+        for on in [true, false] {
+            popup(1);
+            press("star");
+            assert_eq!(starred(1), on);
+            WidgetExt::activate_action(&this.window, "win.star", None).unwrap();
+            assert_eq!((starred(3), this.reader.is_starred()), (on, on));
+        }
+        assert_eq!(this.list.keys(), keys);
 
         popup(1);
         press("reply");

@@ -11,6 +11,7 @@ pub struct Narrowed {
     /// Everywhere, if it's nothing.
     pub within: Option<Place>,
     pub unread: bool,
+    pub starred: bool,
     pub files: bool,
     /// Spam and trash as well, when looking everywhere.
     pub hidden: bool,
@@ -43,6 +44,7 @@ impl From<Narrowed> for Filter {
         Self {
             within: n.within.map(View::from),
             unread: n.unread,
+            starred: n.starred,
             files: n.files,
             hidden: n.hidden,
             keep: n.keep.map(|k| (k.account, k.thread)),
@@ -53,7 +55,7 @@ impl From<Narrowed> for Filter {
 #[uniffi::export]
 impl Satchel {
     /// Mail on this device with all of these words, or words that start with them. Without any,
-    /// only a filter for unread mail or attachments finds something.
+    /// only a filter for unread mail, stars or attachments finds something.
     pub fn search(&self, text: String, narrowed: Narrowed) -> Result<Results> {
         let filter = Filter::from(narrowed);
         let folders = self.folders()?;

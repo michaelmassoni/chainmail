@@ -11,7 +11,7 @@ use crate::compose::{Built, Draft, File, recipients_of};
 use crate::message::{Meta, searchable};
 
 /// One entry per version of the database, each building on the last. Only ever add to the end.
-const SCHEMA: [&str; 4] = [
+const SCHEMA: [&str; 5] = [
     "
 CREATE TABLE folders (
     id INTEGER PRIMARY KEY,
@@ -134,6 +134,13 @@ CREATE INDEX messages_unindexed ON messages (id) WHERE NOT indexed;
 CREATE TRIGGER messages_deleted AFTER DELETE ON messages BEGIN
     DELETE FROM search WHERE rowid = old.id;
 END;
+",
+    "
+-- Stars wait to be sent as read marks do, and don't take a message out of its folder either.
+DROP VIEW shown;
+CREATE VIEW shown AS SELECT folder, uid, message FROM locations l
+    WHERE NOT EXISTS (SELECT 1 FROM actions a WHERE a.folder = l.folder AND a.uid = l.uid
+                      AND a.kind NOT IN ('seen', 'unseen', 'star', 'unstar'));
 ",
 ];
 
@@ -262,17 +269,18 @@ pub struct Filter {
     /// Only this folder, instead of everywhere.
     pub within: Option<View>,
     pub unread: bool,
+    pub starred: bool,
     pub files: bool,
     /// Spam and trash as well, when looking everywhere.
     pub hidden: bool,
-    /// The conversation being read. It stays among the unread ones until you leave it.
+    /// The conversation being read. It stays among the unread or starred ones until you leave it.
     pub keep: Option<(String, String)>,
 }
 
 impl Filter {
     /// Whether it says something without any words to look for.
     pub fn is_enough(&self, text: &str) -> bool {
-        text.trim().is_empty() && (self.unread || self.files)
+        text.trim().is_empty() && (self.unread || self.starred || self.files)
     }
 }
 
@@ -293,6 +301,7 @@ pub enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Seen(bool),
+    Starred(bool),
     Move(Target),
 }
 
@@ -321,6 +330,7 @@ pub struct Thread {
     pub unread: bool,
     pub has_attachments: bool,
     pub count: u32,
+    pub starred: bool,
 }
 
 /// Of the folders a conversation is in, which one to call its place.
@@ -339,6 +349,7 @@ fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         unread: r.get(7)?,
         has_attachments: r.get(8)?,
         count: r.get(9)?,
+        starred: r.get(10)?,
     })
 }
 
@@ -365,6 +376,7 @@ pub struct StoredMessage {
     pub recipients: String,
     pub preview: String,
     pub seen: bool,
+    pub starred: bool,
 }
 
 /// A message to be stored.
@@ -671,11 +683,13 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut update = tx.prepare_cached(
-                "UPDATE messages SET seen = ?3, flagged = ?4
+                "UPDATE messages SET
+                    seen = CASE WHEN EXISTS (SELECT 1 FROM actions WHERE message = messages.id
+                        AND kind IN ('seen', 'unseen')) THEN seen ELSE ?3 END,
+                    flagged = CASE WHEN EXISTS (SELECT 1 FROM actions WHERE message = messages.id
+                        AND kind IN ('star', 'unstar')) THEN flagged ELSE ?4 END
                  WHERE id = (SELECT message FROM locations WHERE folder = ?1 AND uid = ?2)
-                   AND (seen != ?3 OR flagged != ?4)
-                   AND NOT EXISTS (SELECT 1 FROM actions WHERE message = messages.id
-                                   AND kind IN ('seen', 'unseen'))",
+                   AND (seen != ?3 OR flagged != ?4)",
             )?;
             for (uid, seen, flagged) in flags {
                 update.execute(params![folder, uid, seen, flagged])?;
@@ -734,6 +748,12 @@ impl Store {
                        AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
                                    WHERE s.message = x.id
                                      AND (f.role NOT IN ('trash', 'junk')
+                                          OR f.role = ?1 OR f.id = ?2))),
+                    EXISTS (SELECT 1 FROM messages x
+                     WHERE x.account = m.account AND x.thread = m.thread AND x.flagged
+                       AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                                   WHERE s.message = x.id
+                                     AND (f.role NOT IN ('trash', 'junk')
                                           OR f.role = ?1 OR f.id = ?2)))
                  FROM shown l JOIN messages m ON m.id = l.message
                  WHERE l.folder IN (SELECT id FROM folders
@@ -765,6 +785,11 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
                                WHERE s.message = x.id
                                  AND (f.role NOT IN ('trash', 'junk') OR f.id = found.place))),
+                EXISTS (SELECT 1 FROM messages x
+                 WHERE x.account = found.account AND x.thread = found.thread AND x.flagged
+                   AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
+                               WHERE s.message = x.id
+                                 AND (f.role NOT IN ('trash', 'junk') OR f.id = found.place))),
                 place
              FROM (
                 SELECT hits.*,
@@ -788,6 +813,7 @@ impl Store {
                                         ELSE ?5 OR f.role NOT IN ('trash', 'junk') END)
                       AND (NOT ?6 OR seen = 0 OR (account = ?8 AND thread = ?9))
                       AND (NOT ?7 OR attachments > 0)
+                      AND (NOT ?10 OR flagged OR (account = ?8 AND thread = ?9))
                       -- On Gmail it's in All Mail as well, until the server hears about it.
                       AND NOT EXISTS (SELECT 1 FROM actions
                                       WHERE message = messages.id AND kind IN ('trash', 'spam'))
@@ -807,19 +833,20 @@ impl Store {
             filter.unread,
             filter.files,
             account,
-            thread
+            thread,
+            filter.starred
         ];
         Ok(self
             .db
             .prepare_cached(&query)?
-            .query_map(values, |r| Ok((thread_row(r)?, r.get(10)?)))?
+            .query_map(values, |r| Ok((thread_row(r)?, r.get(11)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Drafts and unsent messages with all of these words, or words that start with them.
     pub fn search_unsent(&self, text: &str, filter: &Filter) -> Result<Vec<Outgoing>> {
         let elsewhere = filter.within.is_some_and(|w| w != View::Unsent);
-        if elsewhere || filter.unread {
+        if elsewhere || filter.unread || filter.starred {
             return Ok(Vec::new());
         }
         let wanted: Vec<String> = words(text).iter().map(|w| w.to_lowercase()).collect();
@@ -927,7 +954,7 @@ impl Store {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT id, date, subject, from_name, from_address, recipients, preview, seen
+                "SELECT id, date, subject, from_name, from_address, recipients, preview, seen, flagged
                  FROM messages WHERE account = ?1 AND thread = ?2
                    AND EXISTS (SELECT 1 FROM shown s JOIN folders f ON f.id = s.folder
                                WHERE s.message = messages.id
@@ -945,6 +972,7 @@ impl Store {
                     recipients: r.get(5)?,
                     preview: r.get(6)?,
                     seen: r.get(7)?,
+                    starred: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -953,36 +981,72 @@ impl Store {
     /// Marks a whole conversation read, or its newest message in the view unread. False if
     /// there was nothing to change.
     pub fn set_seen(&self, account: &str, thread: &str, view: View, seen: bool) -> Result<bool> {
-        let (all, folder) = view.ids();
-        let tx = self.db.unchecked_transaction()?;
-        let messages: Vec<i64> = if seen {
-            tx.prepare("SELECT id FROM messages WHERE account = ?1 AND thread = ?2 AND seen = 0")?
-                .query_map([account, thread], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+        let messages = if seen {
+            self.messages_where(account, thread, "seen = 0")?
         } else {
-            tx.prepare(
+            self.newest_in(account, thread, view)?
+        };
+        self.mark(&messages, "seen", seen, ["seen", "unseen"])
+    }
+
+    /// Stars a conversation's newest message in the view, or takes the star off all of it. False if
+    /// there was nothing to change.
+    pub fn set_starred(
+        &self,
+        account: &str,
+        thread: &str,
+        view: View,
+        starred: bool,
+    ) -> Result<bool> {
+        let messages = if starred {
+            self.newest_in(account, thread, view)?
+        } else {
+            self.messages_where(account, thread, "flagged")?
+        };
+        self.mark(&messages, "flagged", starred, ["star", "unstar"])
+    }
+
+    fn messages_where(&self, account: &str, thread: &str, condition: &str) -> Result<Vec<i64>> {
+        Ok(self
+            .db
+            .prepare_cached(&format!(
+                "SELECT id FROM messages WHERE account = ?1 AND thread = ?2 AND {condition}"
+            ))?
+            .query_map([account, thread], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn newest_in(&self, account: &str, thread: &str, view: View) -> Result<Vec<i64>> {
+        let (all, folder) = view.ids();
+        Ok(self
+            .db
+            .prepare_cached(
                 "SELECT m.id FROM shown l JOIN messages m ON m.id = l.message
                  JOIN folders f ON f.id = l.folder
                  WHERE m.account = ?1 AND m.thread = ?2 AND (f.role = ?3 OR f.id = ?4)
                  ORDER BY m.date DESC, m.id DESC LIMIT 1",
             )?
             .query_map(params![account, thread, all, folder], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-        };
-        for message in &messages {
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Changes a mark here, and queues it for the server under one of `kinds`, for on and off.
+    fn mark(&self, messages: &[i64], column: &str, on: bool, kinds: [&str; 2]) -> Result<bool> {
+        let tx = self.db.unchecked_transaction()?;
+        for message in messages {
             tx.execute(
-                "UPDATE messages SET seen = ?2 WHERE id = ?1",
-                params![message, seen],
+                &format!("UPDATE messages SET {column} = ?2 WHERE id = ?1"),
+                params![message, on],
             )?;
             // Only the latest choice matters.
             tx.execute(
-                "DELETE FROM actions WHERE message = ?1 AND kind IN ('seen', 'unseen')",
-                [message],
+                "DELETE FROM actions WHERE message = ?1 AND kind IN (?2, ?3)",
+                params![message, kinds[0], kinds[1]],
             )?;
             tx.execute(
                 "INSERT INTO actions (folder, uid, message, kind)
                  SELECT folder, uid, message, ?2 FROM shown WHERE message = ?1",
-                params![message, if seen { "seen" } else { "unseen" }],
+                params![message, kinds[usize::from(!on)]],
             )?;
         }
         tx.commit()?;
@@ -1398,7 +1462,7 @@ impl Store {
                 "SELECT a.folder, a.kind, a.target, f.name, f.uid_validity
                  FROM actions a JOIN folders f ON f.id = a.folder
                  WHERE f.account = ?1 AND NOT a.held
-                 ORDER BY a.kind NOT IN ('seen', 'unseen'), a.id LIMIT 1",
+                 ORDER BY a.kind NOT IN ('seen', 'unseen', 'star', 'unstar'), a.id LIMIT 1",
                 [account],
                 |r| {
                     Ok((
@@ -1417,6 +1481,8 @@ impl Store {
         let change = match (kind.as_str(), target) {
             ("seen", _) => Change::Seen(true),
             ("unseen", _) => Change::Seen(false),
+            ("star", _) => Change::Starred(true),
+            ("unstar", _) => Change::Starred(false),
             ("archive", _) => Change::Move(Target::Archive),
             ("spam", _) => Change::Move(Target::Spam),
             ("inbox", _) => Change::Move(Target::Inbox),
@@ -2032,6 +2098,54 @@ mod tests {
             let find = |list: &[(String, i64)], n| list.iter().find(|(x, _)| x == n).unwrap().1;
             assert_eq!(find(&before, old), find(&after, new));
         }
+    }
+
+    #[test]
+    fn stars_belong_to_the_conversation() {
+        let mut s = Store::in_memory().unwrap();
+        let folder = |n: &str, r| (n.to_owned(), n.to_owned(), r);
+        s.set_folders(
+            ANN,
+            &[folder("INBOX", Role::Inbox), folder("Sent", Role::Sent)],
+        )
+        .unwrap();
+        let f = s.folders(ANN).unwrap();
+        add(&mut s, f[0].id, 1, "a", &[]);
+        add(&mut s, f[1].id, 1, "b", &["a"]);
+        let (inbox, sent) = (View::All(Role::Inbox), View::Folder(f[1].id));
+        let starred = |s: &Store, v| s.threads(v).unwrap()[0].starred;
+        let thread = s.threads(inbox).unwrap()[0].thread.clone();
+        assert!(!starred(&s, inbox));
+        // On your answer, it still shows wherever the conversation does.
+        assert!(s.set_starred(ANN, &thread, sent, true).unwrap());
+        assert!(starred(&s, inbox) && starred(&s, sent));
+        let batch = s.next_batch(ANN).unwrap().unwrap();
+        assert_eq!(
+            (batch.change, batch.folder),
+            (Change::Starred(true), f[1].id)
+        );
+        // Until the server has it, what it says about the star doesn't count, only about reading.
+        s.set_flags(f[1].id, &[(1, false, false)]).unwrap();
+        assert!(starred(&s, inbox));
+        assert!(!s.thread(ANN, &thread, sent).unwrap()[1].seen);
+        s.finish(&batch).unwrap();
+        s.set_seen(ANN, &thread, sent, true).unwrap();
+        s.set_flags(f[1].id, &[(1, false, false)]).unwrap();
+        assert!(!starred(&s, inbox));
+        assert!(s.thread(ANN, &thread, sent).unwrap()[1].seen);
+
+        let only = Filter {
+            starred: true,
+            ..Filter::default()
+        };
+        assert!(s.search("", &only).unwrap().is_empty());
+        s.set_starred(ANN, &thread, inbox, true).unwrap();
+        s.set_starred(ANN, &thread, sent, true).unwrap();
+        let found = s.search("", &only).unwrap();
+        assert_eq!((found.len(), found[0].0.starred), (1, true));
+        assert!(s.set_starred(ANN, &thread, inbox, false).unwrap());
+        assert!(!starred(&s, inbox) && s.search("", &only).unwrap().is_empty());
+        assert!(!s.set_starred(ANN, &thread, inbox, false).unwrap());
     }
 
     #[test]

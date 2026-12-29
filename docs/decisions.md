@@ -58,6 +58,16 @@
 - **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with
   neither `MOVE` nor `UIDPLUS` can't move mail safely, so Satchel refuses.
 - **Opening a conversation marks all of it read.** Mark as Unread applies to its newest message.
+- **Stars** are the server's own mark, so Gmail and other mail apps show the same ones. A conversation is
+  starred if any of its messages is. Starring marks the newest one here, and removing takes all of them off.
+  Find them with the Starred filter in search; there's no folder for them.
+- **Unsubscribe** appears where the sender offers it in the message's headers, but not in Spam. Satchel asks
+  the site itself only if you agree, the sender signed the link and the mail server says the signature is
+  good, as the standard (RFC 8058) wants. The request carries nothing about you beyond the link, isn't
+  repeated, and never goes to an address on your own network. Otherwise it opens the sender's page, or
+  starts a message for you to send.
+- **A forgotten attachment** is asked about when what you wrote says "attached" or similar, in English, and
+  no file is. Quotes, forwarded text and your signature don't count.
 - **Deleted mail and spam** don't show up in conversations outside those folders.
 - **New mail** arrives through `IDLE` on the inbox. Other folders are checked every five minutes.
 - **Sending never repeats itself.** A message is marked as being sent, on disk, just before it's
