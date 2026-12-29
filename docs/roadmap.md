@@ -1,6 +1,6 @@
 # Roadmap
 
-Both apps do everything first planned (desktop 0.1.0, Android 0.9.0, 2026-12-29). What they do is in
+Both apps do everything first planned (desktop 0.1.0, Android 0.9.1, 2026-12-29). What they do is in
 the [README](../README.md), and why in [decisions.md](decisions.md).
 
 ## Now

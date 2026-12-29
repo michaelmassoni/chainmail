@@ -251,7 +251,6 @@ private fun Leave(model: Model, message: Message, way: Unsubscribe) {
             when (way) {
                 is Unsubscribe.Ask -> asking = true
                 is Unsubscribe.Page -> openLink(context, way.link)
-                is Unsubscribe.Write -> model.unsubscribeByMail(message)
             }
         },
         // In line with the text above it.

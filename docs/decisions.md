@@ -61,11 +61,13 @@
 - **Stars** are the server's own mark, so Gmail and other mail apps show the same ones. A conversation is
   starred if any of its messages is. Starring marks the newest one here, and removing takes all of them off.
   Find them with the Starred filter in search; there's no folder for them.
-- **Unsubscribe** appears where the sender offers it in the message's headers, but not in Spam. Satchel asks
+- **Unsubscribe** appears where the message's headers or its text have a link for it, but not in Spam. In a
+  reply or forward a link in the text doesn't count, since it could unsubscribe whoever passed it on. Satchel asks
   the site itself only if you agree, the sender signed the link and the mail server says the signature is
   good, as the standard (RFC 8058) wants. The request carries nothing about you beyond the link, isn't
-  repeated, and never goes to an address on your own network. Otherwise it opens the sender's page, or
-  starts a message for you to send.
+  repeated, and never goes to an address on your own network. Otherwise it opens the sender's page in the
+  browser: from the headers, or else the unsubscribe link in the message. It never starts an email, which
+  the user didn't want, so a list that only takes email gets no button.
 - **A forgotten attachment** is asked about when what you wrote says "attached" or similar, in English, and
   no file is. Quotes, forwarded text and your signature don't count.
 - **Deleted mail and spam** don't show up in conversations outside those folders.

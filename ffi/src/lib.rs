@@ -389,8 +389,6 @@ pub enum Unsubscribe {
     Ask { site: String },
     /// A page to open in the browser.
     Page { link: String },
-    /// `Satchel::unsubscribe_letter` starts a message to send.
-    Write,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -773,7 +771,6 @@ impl Satchel {
                 site: url.domain().unwrap_or_default().into(),
             },
             Way::Page(url) => Unsubscribe::Page { link: url.into() },
-            Way::Write(_) => Unsubscribe::Write,
         });
         Ok(Body {
             everyone,

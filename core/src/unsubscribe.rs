@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use url::Url;
 
-use crate::accounts::Account;
-use crate::compose::{self, Draft};
-use crate::message::headers;
+use crate::message::{self, headers};
 use crate::{Error, Result, tls};
 
 /// How a sender lets you unsubscribe, the easiest first.
@@ -16,21 +14,20 @@ pub enum Way {
     Ask(Url),
     /// A page to open in the browser.
     Page(Url),
-    /// A `mailto:` link for a message to send.
-    Write(String),
 }
 
-/// `None` if the sender offers nothing that Satchel can use.
+/// `None` if there's no link to leave by. Many senders only put one in the message itself.
 pub fn way(raw: &[u8]) -> Option<Way> {
-    let list = headers(raw, "List-Unsubscribe").into_iter().next()?;
+    let list = headers(raw, "List-Unsubscribe").into_iter().next();
+    let is_list = list.is_some();
     let links: Vec<String> = list
+        .unwrap_or_default()
         .split('<')
         .skip(1)
         .filter_map(|part| part.split_once('>'))
         // Long links are broken over lines.
         .map(|(link, _)| link.split_whitespace().collect())
         .collect();
-    let is_public = |url: &Url| url.domain().is_some_and(|d| d.contains('.'));
     let web = |scheme: &str| {
         let urls = links.iter().filter_map(|l| Url::parse(l).ok());
         urls.filter(is_public).find(|url| url.scheme() == scheme)
@@ -44,13 +41,87 @@ pub fn way(raw: &[u8]) -> Option<Way> {
     {
         return Some(Way::Ask(url.clone()));
     }
-    let letter = links
-        .iter()
-        .find(|l| l.to_ascii_lowercase().starts_with("mailto:"));
     secure
         .or_else(|| web("http"))
+        .or_else(|| {
+            // In an answer or a forward, the link belongs to whoever got the original.
+            let meta = message::meta(raw);
+            let subject = meta.subject.to_lowercase();
+            let passed_on = !meta.references.is_empty()
+                || ["re:", "fwd:", "fw:"]
+                    .iter()
+                    .any(|p| subject.starts_with(p));
+            (is_list || !passed_on)
+                .then(|| link_in(&message::body(raw)))
+                .flatten()
+        })
         .map(Way::Page)
-        .or_else(|| letter.cloned().map(Way::Write))
+}
+
+/// Nothing on your own network.
+fn is_public(url: &Url) -> bool {
+    url.domain().is_some_and(|d| d.contains('.'))
+}
+
+/// The link in the message itself, going by what it says or where it goes. It's usually at the end.
+fn link_in(body: &message::Body) -> Option<Url> {
+    let leaves = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["unsubscribe", "opt out", "opt-out", "optout"]
+            .iter()
+            .any(|w| text.contains(w))
+    };
+    let usable = |link: &str| {
+        let url = Url::parse(link.trim()).ok()?;
+        (matches!(url.scheme(), "http" | "https") && is_public(&url)).then_some(url)
+    };
+    let Some(html) = &body.html else {
+        let lines = body.text.lines().rev();
+        return lines.filter(|line| leaves(line)).find_map(|line| {
+            let (start, end) = message::find_link(line)?;
+            usable(&line[start..end])
+        });
+    };
+    // Same length as the original, so places in one are places in the other.
+    let lower = html.to_ascii_lowercase();
+    let mut found = None;
+    for (at, _) in lower.match_indices("<a") {
+        let Some(tag) = lower[at..].find('>').map(|n| at + n) else {
+            break;
+        };
+        if !lower[at + 2..].starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let end = lower[tag..].find("</a").map_or(lower.len(), |n| tag + n);
+        let words: String = html[tag..end]
+            .split('<')
+            .filter_map(|part| part.split_once('>').map(|(_, text)| text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let link = href(&html[at..tag]).unwrap_or_default();
+        if (leaves(&words) || leaves(&link))
+            && let Some(url) = usable(&link)
+        {
+            found = Some(url);
+        }
+    }
+    found
+}
+
+/// Where a link's opening tag leads.
+fn href(tag: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let at = lower.match_indices("href").find_map(|(at, name)| {
+        let apart = lower[..at].ends_with(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+        let rest = tag[at + name.len()..].trim_start();
+        rest.strip_prefix('=').filter(|_| apart)
+    })?;
+    let at = at.trim_start();
+    let link = match at.chars().next()? {
+        quote @ ('"' | '\'') => at[1..].split(quote).next()?,
+        _ => at.split_whitespace().next()?,
+    };
+    Some(link.replace("&amp;", "&").replace("&#38;", "&"))
 }
 
 /// The standard asks for this before anything is sent: otherwise somebody else could have added the
@@ -104,22 +175,9 @@ async fn post(url: Url) -> Result<()> {
     )))
 }
 
-/// The message to send for [`Way::Write`], from the address that's on the list.
-pub fn letter(account: &Account, raw: &[u8], link: &str) -> Draft {
-    let mut unsigned = account.clone();
-    unsigned.settings.signature.clear();
-    let mut draft = compose::mailto(&unsigned, link);
-    draft.from = compose::sent_to(account, raw);
-    if draft.subject.is_empty() {
-        draft.subject = "Unsubscribe".into();
-    }
-    draft
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Login, Settings};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const SIGNED: &str = "Authentication-Results: mx.example.org; dkim=pass header.d=shop.example\r\n\
@@ -127,10 +185,7 @@ mod tests {
     const POST: &str = "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n";
 
     fn found(headers: &str) -> Option<Way> {
-        way(
-            format!("{headers}Subject: Sale\r\n\r\nList-Unsubscribe: <https://no.example>")
-                .as_bytes(),
-        )
+        way(format!("{headers}Subject: Sale\r\n\r\nNothing to leave").as_bytes())
     }
 
     #[test]
@@ -149,12 +204,6 @@ mod tests {
             assert_eq!(way, Some(Way::Page(url())), "{start}");
         }
         assert_eq!(found(&format!("{SIGNED}{both}")), Some(Way::Page(url())));
-        let mail = "List-Unsubscribe: <MAILTO:leave@shop.example?subject=Stop>\r\n";
-        let link = "MAILTO:leave@shop.example?subject=Stop".to_owned();
-        assert_eq!(
-            found(&format!("{SIGNED}{mail}{POST}")),
-            Some(Way::Write(link))
-        );
         for bad in [
             "",
             "List-Unsubscribe: none\r\n",
@@ -167,24 +216,49 @@ mod tests {
     }
 
     #[test]
-    fn writes_from_the_address_on_the_list() {
-        let account = Account {
-            address: "ann@example.org".into(),
-            login: Login::Google,
-            settings: Settings {
-                signature: "Ann".into(),
-                any_address: true,
-                ..Settings::default()
-            },
+    fn falls_back_on_the_link_in_the_message() {
+        const LIST: &str = "List-Unsubscribe: <mailto:leave@shop.example>\r\n";
+        let found_with = |head: &str, kind: &str, body: &str| {
+            let raw = format!("{head}Content-Type: text/{kind}\r\n\r\n{body}");
+            way(raw.as_bytes()).map(|way| match way {
+                Way::Page(url) => url.to_string(),
+                Way::Ask(_) => panic!("it can't be asked"),
+            })
         };
-        let raw = b"To: shop@example.org\r\n\r\nSale";
-        let draft = letter(&account, raw, "mailto:leave@shop.example");
-        assert_eq!(draft.from, "shop@example.org");
-        assert_eq!(draft.to, "leave@shop.example");
-        assert_eq!(
-            (draft.subject.as_str(), draft.body.trim()),
-            ("Unsubscribe", "")
-        );
+        let found = |kind: &str, body: &str| {
+            // The headers needn't mention a list at all.
+            let found = found_with(LIST, kind, body);
+            assert_eq!(found, found_with("", kind, body));
+            found
+        };
+        let link = Some("https://shop.example/x?a=1&b=2".to_owned());
+        for html in [
+            "<abbr>x</abbr><a class=b HREF='https://shop.example/x?a=1&amp;b=2'>\n<b>Unsubscribe</b> here</a>",
+            "<a data-href=\"https://no.example\" href=\"https://shop.example/x?a=1&amp;b=2\">É Opt out</a><p>é</p>",
+            "<a href=https://shop.example/unsubscribe/old>x</a><a href=https://shop.example/x?a=1&b=2 >Unsubscribe</a><a href=https://shop.example/>Shop</a>",
+        ] {
+            assert_eq!(found("html", html), link, "{html}");
+        }
+        let there = Some("https://shop.example/unsubscribe/7".to_owned());
+        let html = "<a href=\"https://shop.example/unsubscribe/7\">Click here</a>";
+        assert_eq!(found("html", html), there);
+        let text = "Shop: https://shop.example\r\nUnsubscribe: https://shop.example/unsubscribe/7.";
+        assert_eq!(found("plain", text), there);
+        // Passed on by somebody, it would unsubscribe them.
+        for head in ["Subject: Fwd: Sale\r\n", "In-Reply-To: <a@b>\r\n"] {
+            assert_eq!(found_with(head, "plain", text), None);
+            let list = format!("{LIST}{head}");
+            assert_eq!(found_with(&list, "plain", text), there);
+        }
+        // Never an email to write, or a link that isn't a website.
+        for html in [
+            "Unsubscribe",
+            "<a href=\"mailto:leave@shop.example\">Unsubscribe</a>",
+            "<a href=\"javascript:x\">Unsubscribe</a><a>Unsubscribe</a><a",
+            "<a href=\"https://router/unsubscribe\">Unsubscribe</a>",
+        ] {
+            assert_eq!(found("html", html), None, "{html}");
+        }
     }
 
     #[tokio::test]

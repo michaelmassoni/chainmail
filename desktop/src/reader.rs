@@ -420,7 +420,6 @@ impl Reader {
         self.unsubscribe.set_tooltip_text(way.map(|way| match way {
             Way::Ask(_) => "Leave this mailing list",
             Way::Page(_) => "Leave this mailing list on its website",
-            Way::Write(_) => "Leave this mailing list by sending a message",
         }));
         // Trust in a sender means nothing if this isn't really from them.
         let trusted = self.preferences.borrow().loads_images(&m.from_address)

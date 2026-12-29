@@ -11,9 +11,6 @@ use crate::window::App;
 
 impl App {
     pub fn unsubscribe(self: &Rc<Self>) {
-        let Some((account, _)) = self.open.borrow().clone() else {
-            return;
-        };
         let message = self.reader.current.get();
         let raw = message.and_then(|id| self.store.raw(id).ok().flatten());
         let raw = raw.unwrap_or_default();
@@ -43,13 +40,6 @@ impl App {
                 dialog.present(Some(&self.window));
             }
             Some(Way::Page(url)) => open_link(&self.window, url.as_str()),
-            Some(Way::Write(link)) => {
-                let accounts = self.accounts.borrow().clone();
-                if let Some(account) = accounts.iter().find(|a| a.id() == account) {
-                    let draft = unsubscribe::letter(account, &raw, &link);
-                    self.compose(draft, account, &[], None);
-                }
-            }
             None => {}
         }
     }

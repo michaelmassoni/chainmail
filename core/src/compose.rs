@@ -437,7 +437,7 @@ fn is_mine(account: &Account, address: &str) -> bool {
 
 /// The address a message was sent to, if the account can send from it; otherwise the account's.
 /// With a catch-all domain this is how a reply comes from the address the other person knows.
-pub(crate) fn sent_to(account: &Account, raw: &[u8]) -> String {
+fn sent_to(account: &Account, raw: &[u8]) -> String {
     let mine = |list: Vec<String>| {
         let mut list = list.into_iter();
         let mut found = list.find(|a| is_mine(account, a) && a.parse::<Address>().is_ok())?;

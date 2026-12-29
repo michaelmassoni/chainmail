@@ -538,12 +538,6 @@ class Model(application: Application) : AndroidViewModel(application) {
         say("Unsubscribed. It can take a few days to stop.")
     }
 
-    fun unsubscribeByMail(message: Message) = withMail { mail ->
-        val now = opened ?: return@withMail
-        val letter = io { mail.unsubscribeLetter(now.account, message.id) } ?: return@withMail
-        start(Writing(letter, reopened = false))
-    }
-
     /** Starts a message, from what another app gave or from nothing. */
     fun write(shared: Shared = Shared("", emptyList())) = withMail { mail ->
         val letter = io { mail.write(shared.link, place) } ?: return@withMail
