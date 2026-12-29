@@ -1,6 +1,6 @@
 [package]
-name = "satchel-core"
-description = "Satchel's mail engine: sign-in, IMAP, SMTP and storage. No GTK."
+name = "chainmail-core"
+description = "Chainmail's mail engine: sign-in, IMAP, SMTP and storage. No GTK."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

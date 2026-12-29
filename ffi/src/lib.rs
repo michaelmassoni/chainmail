@@ -1,4 +1,4 @@
-//! What the Android app sees of `satchel-core`. Everything here may block, so the app never calls
+//! What the Android app sees of `chainmail-core`. Everything here may block, so the app never calls
 //! it from its main thread.
 
 #[cfg(target_os = "android")]
@@ -8,18 +8,18 @@ mod writing;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use satchel_core::accounts::{
+use chainmail_core::accounts::{
     ALL_DAYS, Account, COLOURS, Login, Paths, Preferences, Security, Server, Settings,
     is_public_domain,
 };
-use satchel_core::compose;
-use satchel_core::engine::{self, Engine, Event};
-use satchel_core::imap::{self, Imap};
-use satchel_core::keyring::{self, Kind as SecretKind, Vault};
-use satchel_core::store::{Role, Store, Target, View};
-use satchel_core::sync::DAYS;
-use satchel_core::unsubscribe::{self, Way};
-use satchel_core::{Error, Secret, autoconfig, message};
+use chainmail_core::compose;
+use chainmail_core::engine::{self, Engine, Event};
+use chainmail_core::imap::{self, Imap};
+use chainmail_core::keyring::{self, Kind as SecretKind, Vault};
+use chainmail_core::store::{Role, Store, Target, View};
+use chainmail_core::sync::DAYS;
+use chainmail_core::unsubscribe::{self, Way};
+use chainmail_core::{Error, Secret, autoconfig, message};
 
 uniffi::setup_scaffolding!();
 
@@ -86,15 +86,15 @@ fn key(address: &str, kind: SecretKind) -> String {
 }
 
 impl Vault for AppVault {
-    fn save(&self, address: &str, kind: SecretKind, secret: &Secret) -> satchel_core::Result<()> {
+    fn save(&self, address: &str, kind: SecretKind, secret: &Secret) -> chainmail_core::Result<()> {
         Ok(self.0.save(key(address, kind), secret.expose().into())?)
     }
 
-    fn load(&self, address: &str, kind: SecretKind) -> satchel_core::Result<Option<Secret>> {
+    fn load(&self, address: &str, kind: SecretKind) -> chainmail_core::Result<Option<Secret>> {
         Ok(self.0.load(key(address, kind))?.map(Secret::new))
     }
 
-    fn forget(&self, address: &str, kind: SecretKind) -> satchel_core::Result<()> {
+    fn forget(&self, address: &str, kind: SecretKind) -> chainmail_core::Result<()> {
         Ok(self.0.forget(key(address, kind))?)
     }
 
@@ -102,7 +102,7 @@ impl Vault for AppVault {
         &self,
         address: &str,
         rejected: Option<&Secret>,
-    ) -> satchel_core::Result<Secret> {
+    ) -> chainmail_core::Result<Secret> {
         let rejected = rejected.map(|s| s.expose().to_owned());
         Ok(Secret::new(self.0.google_token(address.into(), rejected)?))
     }
@@ -242,7 +242,7 @@ impl From<Place> for View {
     }
 }
 
-fn folder(f: satchel_core::store::Folder) -> Folder {
+fn folder(f: chainmail_core::store::Folder) -> Folder {
     Folder {
         id: f.id,
         account: f.account,
@@ -327,7 +327,7 @@ pub struct Conversation {
     pub starred: bool,
 }
 
-fn conversation(t: satchel_core::store::Thread) -> Conversation {
+fn conversation(t: chainmail_core::store::Thread) -> Conversation {
     Conversation {
         account: t.account,
         thread: t.thread,
@@ -385,7 +385,7 @@ pub struct Attachment {
 /// How to leave the mailing list a message came from.
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum Unsubscribe {
-    /// `Satchel::unsubscribe` asks this site. Check with the user first.
+    /// `Chainmail::unsubscribe` asks this site. Check with the user first.
     Ask { site: String },
     /// A page to open in the browser.
     Page { link: String },
@@ -454,7 +454,7 @@ impl Latest {
 }
 
 #[derive(uniffi::Object)]
-pub struct Satchel {
+pub struct Chainmail {
     paths: Paths,
     engine: Mutex<Engine>,
     /// The interface's own connection, so it never waits for a sync.
@@ -469,7 +469,7 @@ pub struct Satchel {
 }
 
 #[uniffi::export]
-impl Satchel {
+impl Chainmail {
     /// Opens the mail kept in `folder` and starts syncing every account.
     #[uniffi::constructor]
     pub fn new(
@@ -719,7 +719,7 @@ impl Satchel {
     /// A conversation's messages, oldest first.
     pub fn messages(&self, account: String, thread: String, place: Place) -> Result<Vec<Message>> {
         let list = lock(&self.store).thread(&account, &thread, place.into())?;
-        let message = |m: satchel_core::store::StoredMessage| Message {
+        let message = |m: chainmail_core::store::StoredMessage| Message {
             id: m.id,
             date: m.date,
             from: m.from_name,
@@ -878,7 +878,7 @@ impl Satchel {
             return Err(Problem::Failed(why.into()));
         }
         let folders = lock(&self.store).folders(account)?;
-        let fits = |f: &satchel_core::store::Folder| {
+        let fits = |f: &chainmail_core::store::Folder| {
             f.role.takes_mail() && !chosen.iter().all(|c| View::from(c.place).includes(f))
         };
         Ok(folders.into_iter().filter(fits).map(folder).collect())
@@ -1008,7 +1008,7 @@ impl Satchel {
     }
 }
 
-impl Satchel {
+impl Chainmail {
     /// Lets what was held go to the server, so it can't be undone any more.
     fn let_go(&self, latest: &mut Latest, store: &Store) -> Result<()> {
         store.release()?;
@@ -1036,7 +1036,7 @@ impl Satchel {
         Ok(())
     }
 
-    fn own_folder(&self, id: i64) -> Result<(Account, satchel_core::store::Folder)> {
+    fn own_folder(&self, id: i64) -> Result<(Account, chainmail_core::store::Folder)> {
         let accounts = lock(&self.accounts).clone();
         let store = lock(&self.store);
         for account in accounts {
@@ -1059,7 +1059,7 @@ impl Satchel {
     }
 
     /// The folders a place covers.
-    fn within(&self, place: Place) -> Result<Vec<satchel_core::store::Folder>> {
+    fn within(&self, place: Place) -> Result<Vec<chainmail_core::store::Folder>> {
         let accounts: Vec<String> = lock(&self.accounts).iter().map(Account::id).collect();
         let (store, view) = (lock(&self.store), View::from(place));
         let mut found = Vec::new();
@@ -1085,7 +1085,7 @@ impl Satchel {
 
 fn wait<T, H>(work: H) -> Result<T>
 where
-    H: Future<Output = Result<satchel_core::Result<T>, tokio::task::JoinError>>,
+    H: Future<Output = Result<chainmail_core::Result<T>, tokio::task::JoinError>>,
 {
     match pollster::block_on(work) {
         Ok(done) => Ok(done?),
@@ -1131,7 +1131,7 @@ fn tell(listener: &dyn Listener, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use satchel_core::store::Incoming;
+    use chainmail_core::store::Incoming;
 
     struct App;
 
@@ -1162,10 +1162,10 @@ mod tests {
 
     #[test]
     fn only_the_latest_action_can_be_undone_or_settled() {
-        let dir = std::env::temp_dir().join(format!("satchel-ffi-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("chainmail-ffi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.to_str().unwrap().to_owned();
-        let mail = Satchel::new(path, Arc::new(App), Arc::new(App)).unwrap();
+        let mail = Chainmail::new(path, Arc::new(App), Arc::new(App)).unwrap();
         let ann = "ann@example.org";
         {
             let mut store = lock(&mail.store);
@@ -1278,9 +1278,9 @@ mod tests {
     #[test]
     fn a_message_is_kept_until_it_is_sent_or_discarded() {
         use writing::{Answer, Progress, Typed};
-        let dir = std::env::temp_dir().join(format!("satchel-writing-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("chainmail-writing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let open = || Satchel::new(dir.to_str().unwrap().into(), Arc::new(App), Arc::new(App));
+        let open = || Chainmail::new(dir.to_str().unwrap().into(), Arc::new(App), Arc::new(App));
         let mail = open().unwrap();
         // Known here, but not to the engine, which would try to connect.
         for (address, signature) in [("ann@example.org", "Ann"), ("ann@work.example", "Dr Ann")] {

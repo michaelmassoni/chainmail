@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.content.Intent
 import android.net.Uri
@@ -37,8 +37,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Place
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Place
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<Model>()
@@ -80,8 +80,8 @@ class MainActivity : ComponentActivity() {
         // Opened again from the list of recent apps, it isn't being asked again.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         when (intent.action) {
-            SatchelApp.INBOX -> model.show(Place.All(Kind.INBOX))
-            SatchelApp.UNSENT -> model.showUnsent()
+            ChainmailApp.INBOX -> model.show(Place.All(Kind.INBOX))
+            ChainmailApp.UNSENT -> model.showUnsent()
             Intent.ACTION_SENDTO, Intent.ACTION_VIEW, Intent.ACTION_SEND,
             Intent.ACTION_SEND_MULTIPLE -> {
                 val shared = shared(intent)
@@ -92,9 +92,9 @@ class MainActivity : ComponentActivity() {
                 return
             }
         }
-        val account = intent.getStringExtra(SatchelApp.ACCOUNT) ?: return
-        val thread = intent.getStringExtra(SatchelApp.THREAD) ?: return
-        val subject = intent.getStringExtra(SatchelApp.SUBJECT)
+        val account = intent.getStringExtra(ChainmailApp.ACCOUNT) ?: return
+        val thread = intent.getStringExtra(ChainmailApp.THREAD) ?: return
+        val subject = intent.getStringExtra(ChainmailApp.SUBJECT)
         lifecycleScope.launch {
             model.app.mail.filterNotNull().first()
             model.open(account, thread, subject, Place.All(Kind.INBOX))
@@ -162,7 +162,7 @@ private fun shared(intent: Intent): Shared {
 private fun Screens(model: Model) {
     val failure by model.app.failure.collectAsState()
     failure?.let {
-        Box(Modifier.safeDrawingPadding().padding(16.dp)) { Problem("Satchel couldn't open: $it") }
+        Box(Modifier.safeDrawingPadding().padding(16.dp)) { Problem("Chainmail couldn't open: $it") }
         return
     }
     val accounts = model.accounts ?: return

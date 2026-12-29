@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::store::{Folder, Role, View};
 use gtk::{gdk, gio, glib, pango};
-use satchel_core::store::{Folder, Role, View};
 
 use crate::list::{Dragged, marker_classes};
 
@@ -203,7 +203,7 @@ impl Sidebar {
             all.key = Some(key);
         }
         if *unsent > 0 {
-            let row = row("satchel-sent-symbolic", "Unsent", 0);
+            let row = row("chainmail-sent-symbolic", "Unsent", 0);
             lines.push(line(row, Some(View::Unsent), "", 0, *unsent));
         }
         for ((address, folders), colour) in accounts.iter().zip(colours) {
@@ -415,13 +415,13 @@ fn content(row: &gtk::ListBoxRow) -> gtk::Box {
 
 pub fn icon(role: Role) -> &'static str {
     match role {
-        Role::Inbox => "satchel-inbox-symbolic",
-        Role::Drafts => "satchel-drafts-symbolic",
-        Role::Sent => "satchel-sent-symbolic",
-        Role::Archive => "satchel-archive-symbolic",
-        Role::Junk => "satchel-junk-symbolic",
-        Role::Trash => "satchel-trash-symbolic",
-        Role::Other => "satchel-folder-symbolic",
+        Role::Inbox => "chainmail-inbox-symbolic",
+        Role::Drafts => "chainmail-drafts-symbolic",
+        Role::Sent => "chainmail-sent-symbolic",
+        Role::Archive => "chainmail-archive-symbolic",
+        Role::Junk => "chainmail-junk-symbolic",
+        Role::Trash => "chainmail-trash-symbolic",
+        Role::Other => "chainmail-folder-symbolic",
     }
 }
 

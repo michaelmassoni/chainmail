@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::accounts::{Account, Login, Security, Server, Settings};
+use chainmail_core::google::GoogleClient;
+use chainmail_core::keyring::{self, Kind};
+use chainmail_core::{Error, Secret, autoconfig, engine};
 use gtk::{gio, glib};
-use satchel_core::accounts::{Account, Login, Security, Server, Settings};
-use satchel_core::google::GoogleClient;
-use satchel_core::keyring::{self, Kind};
-use satchel_core::{Error, Secret, autoconfig, engine};
 
 use crate::window::App;
 

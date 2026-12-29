@@ -7,12 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use satchel_core::accounts::{Account, Login, Paths, Security};
-use satchel_core::engine::{Engine, Event};
-use satchel_core::imap::{Imap, Place};
-use satchel_core::store::{Filter, Role, Store, Target, View};
-use satchel_core::sync::{self, Options};
-use satchel_core::{Error, Secret, actions};
+use chainmail_core::accounts::{Account, Login, Paths, Security};
+use chainmail_core::engine::{Engine, Event};
+use chainmail_core::imap::{Imap, Place};
+use chainmail_core::store::{Filter, Role, Store, Target, View};
+use chainmail_core::sync::{self, Options};
+use chainmail_core::{Error, Secret, actions};
 use tokio::net::TcpStream;
 
 const ANN: &str = "ann";
@@ -25,7 +25,7 @@ struct Server {
 
 impl Server {
     fn start(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("satchel-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("chainmail-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -414,7 +414,7 @@ async fn your_changes_reach_the_server() {
     {
         let elsewhere = Mutex::new(Store::in_memory().unwrap());
         run(&mut imap, &elsewhere, 0).await;
-        let starred = satchel_core::store::Filter {
+        let starred = chainmail_core::store::Filter {
             starred: true,
             ..Default::default()
         };
@@ -584,7 +584,7 @@ fn the_engine_keeps_both_sides_in_step() {
         .unwrap();
     let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
     let (mut engine, mut events) = Engine::new(paths.clone()).unwrap();
-    let nowhere = satchel_core::accounts::Server {
+    let nowhere = chainmail_core::accounts::Server {
         host: String::new(),
         port: 0,
         security: Security::Tls,
@@ -753,9 +753,9 @@ fn outgoing_server(mood: std::sync::Arc<Mutex<Mood>>) -> (u16, std::sync::Arc<Mu
 
 #[test]
 fn messages_are_sent_once_and_copied_to_sent() {
-    use satchel_core::compose::{self, Draft};
-    use satchel_core::smtp::Mailer;
-    use satchel_core::store::OutgoingState;
+    use chainmail_core::compose::{self, Draft};
+    use chainmail_core::smtp::Mailer;
+    use chainmail_core::store::OutgoingState;
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = Server::start("sending");
@@ -764,7 +764,7 @@ fn messages_are_sent_once_and_copied_to_sent() {
     let (smtp, taken) = outgoing_server(mood.clone());
     let paths = Paths::new(server.dir.join("config"), server.dir.join("data")).unwrap();
     let (mut engine, _events) = Engine::new(paths.clone()).unwrap();
-    let nowhere = satchel_core::accounts::Server {
+    let nowhere = chainmail_core::accounts::Server {
         host: String::new(),
         port: 0,
         security: Security::Tls,
@@ -939,7 +939,7 @@ async fn a_longer_period_fetches_what_was_left_out() {
         s.recheck().unwrap();
         assert_eq!(s.state(inbox.id).unwrap().modseq, None);
     }
-    let all = satchel_core::accounts::ALL_DAYS;
+    let all = chainmail_core::accounts::ALL_DAYS;
     let sync::Outcome::Finished(Some(since)) = sync(all).await else {
         panic!("it should have finished");
     };
@@ -1024,7 +1024,7 @@ fn the_folder_you_open_comes_before_a_long_download() {
     let (mut engine, mut events) = Engine::new(paths.clone()).unwrap();
     // Without a period everything would count as recent, and nothing be left on the server.
     engine = engine.with_days(-2);
-    let nowhere = satchel_core::accounts::Server {
+    let nowhere = chainmail_core::accounts::Server {
         host: String::new(),
         port: 0,
         security: Security::Tls,

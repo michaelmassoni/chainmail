@@ -73,7 +73,7 @@ where
                     continue;
                 }
             };
-            // Written down first: if Satchel dies now, it will know not to send this again. If
+            // Written down first: if Chainmail dies now, it will know not to send this again. If
             // it was just reopened for editing, leave it.
             if !lock(&self.store).start_sending(next.id)? {
                 continue;

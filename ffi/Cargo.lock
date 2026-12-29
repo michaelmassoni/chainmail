@@ -347,6 +347,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "chainmail-core"
+version = "0.1.0"
+dependencies = [
+ "async-imap",
+ "base64",
+ "chrono",
+ "getrandom 0.3.4",
+ "hickory-resolver",
+ "lettre",
+ "mail-parser",
+ "oo7",
+ "reqwest",
+ "roxmltree",
+ "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
+name = "chainmail-ffi"
+version = "0.1.0"
+dependencies = [
+ "chainmail-core",
+ "jni",
+ "ndk-context",
+ "pollster",
+ "rustls-platform-verifier",
+ "thiserror 2.0.27",
+ "tokio",
+ "uniffi",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2119,46 +2159,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "satchel-core"
-version = "0.1.0"
-dependencies = [
- "async-imap",
- "base64",
- "chrono",
- "getrandom 0.3.4",
- "hickory-resolver",
- "lettre",
- "mail-parser",
- "oo7",
- "reqwest",
- "roxmltree",
- "rusqlite",
- "rustls",
- "rustls-platform-verifier",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.27",
- "tokio",
- "tokio-rustls",
- "url",
-]
-
-[[package]]
-name = "satchel-ffi"
-version = "0.1.0"
-dependencies = [
- "jni",
- "ndk-context",
- "pollster",
- "rustls-platform-verifier",
- "satchel-core",
- "thiserror 2.0.27",
- "tokio",
- "uniffi",
-]
 
 [[package]]
 name = "schannel"

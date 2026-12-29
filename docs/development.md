@@ -4,10 +4,10 @@ Run everything inside the dev shell: `nix develop -c cargo ...`.
 
 | Part | What it is |
 |---|---|
-| `core/` | `satchel-core`: sign-in, IMAP, SMTP, keyring. No GTK |
-| `cli/` | `satchel-probe`: checks a real Google account, read-only |
-| `desktop/` | `satchel`: the GTK app |
-| `ffi/` | `satchel-ffi`: the core for Kotlin, through UniFFI. A workspace of its own |
+| `core/` | `chainmail-core`: sign-in, IMAP, SMTP, keyring. No GTK |
+| `cli/` | `chainmail-probe`: checks a real Google account, read-only |
+| `desktop/` | `chainmail`: the GTK app |
+| `ffi/` | `chainmail-ffi`: the core for Kotlin, through UniFFI. A workspace of its own |
 | `android/` | the Android app (Kotlin, Compose) |
 
 ## Where things are
@@ -23,27 +23,28 @@ Run everything inside the dev shell: `nix develop -c cargo ...`.
 | Leaving mailing lists | `core/src/unsubscribe.rs` |
 | Accounts, preferences, account colours | `core/src/accounts.rs` |
 | Desktop: list, message, sidebar, settings | `desktop/src/list.rs`, `reader.rs`, `sidebar.rs`, `preferences.rs` |
+| What the app left behind under its old name | `desktop/src/former.rs`, `core/src/keyring.rs` |
 | What Android can call | `ffi/src/lib.rs`, `search.rs`, `writing.rs`. The Kotlin side is generated in the build |
 | Android: what's on screen, and every action | `Model.kt` |
 | Android: list and sidebar, bars and search, message | `MailList.kt`, `Bars.kt`, `Reader.kt` |
-| Android: notifications, staying connected | `SatchelApp.kt`, `MailService.kt` |
+| Android: notifications, staying connected | `ChainmailApp.kt`, `MailService.kt` |
 
 A feature for both apps goes in `core/` first, then `desktop/`, then `ffi/` and `android/`.
 
 ## Checking the window without opening one
 
-`SATCHEL_SCREENSHOT=out.png` saves the window and quits. `SATCHEL_EXIT_ON_READY=1` prints the
-time to the first frame and quits. `SATCHEL_SIZE=420x720` sets the size. Run them off-screen:
+`CHAINMAIL_SCREENSHOT=out.png` saves the window and quits. `CHAINMAIL_EXIT_ON_READY=1` prints the
+time to the first frame and quits. `CHAINMAIL_SIZE=420x720` sets the size. Run them off-screen:
 
-    weston --backend=headless --renderer=gl --socket=satchel-test --width=1400 --height=900 &
-    WAYLAND_DISPLAY=satchel-test SATCHEL_SCREENSHOT=out.png target/debug/satchel
+    weston --backend=headless --renderer=gl --socket=chainmail-test --width=1400 --height=900 &
+    WAYLAND_DISPLAY=chainmail-test CHAINMAIL_SCREENSHOT=out.png target/debug/chainmail
 
 Startup time is only meaningful for a release build on a real display.
 
 ## Tests
 
     nix develop -c cargo test --workspace                       # includes a private Dovecot server
-    nix develop -c cargo test -p satchel-core -- --ignored      # needs internet and a keyring
+    nix develop -c cargo test -p chainmail-core -- --ignored      # needs internet and a keyring
 
 Some tests need a display. This runs them off-screen, cut off from your real desktop, and saves
 screenshots if given a folder:
@@ -52,18 +53,18 @@ screenshots if given a folder:
 
 ## Demo mail
 
-    cargo run -p satchel-core --example demo -- /tmp/demo 10000
-    SATCHEL_DATA=/tmp/demo SATCHEL_OPEN=0 satchel
+    cargo run -p chainmail-core --example demo -- /tmp/demo 10000
+    CHAINMAIL_DATA=/tmp/demo CHAINMAIL_OPEN=0 chainmail
 
-`SATCHEL_DATA` keeps everything in that folder and stays off the network and keyring, unless you
+`CHAINMAIL_DATA` keeps everything in that folder and stays off the network and keyring, unless you
 add or remove an account.
-`SATCHEL_OPEN=2` opens the third conversation. `SATCHEL_SHOW` opens a dialog,
+`CHAINMAIL_OPEN=2` opens the third conversation. `CHAINMAIL_SHOW` opens a dialog,
 menu or window; `debug_run` in `window.rs` has the names.
 
 ## Where data lives
 
-- `~/.config/satchel/`: accounts and the Google client file, readable only by you
-- `~/.local/share/satchel/mail.db`: downloaded mail
+- `~/.config/chainmail/`: accounts and the Google client file, readable only by you
+- `~/.local/share/chainmail/mail.db`: downloaded mail
 - the desktop keyring: passwords and Google sign-ins
 
 ## Speed

@@ -1,6 +1,6 @@
 [package]
-name = "satchel-ffi"
-description = "UniFFI bindings over satchel-core for the Android app"
+name = "chainmail-ffi"
+description = "UniFFI bindings over chainmail-core for the Android app"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -13,10 +13,10 @@ members = [".", "uniffi-bindgen"]
 
 [lib]
 crate-type = ["cdylib", "lib"]
-name = "satchel_ffi"
+name = "chainmail_ffi"
 
 [dependencies]
-satchel-core = { path = "../core" }
+chainmail-core = { path = "../core" }
 pollster = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt"] }

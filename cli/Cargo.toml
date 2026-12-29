@@ -1,12 +1,12 @@
 [package]
-name = "satchel-probe"
+name = "chainmail-probe"
 description = "Developer tool: checks sign-in, IMAP, SMTP and the keyring against a real account"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-satchel-core = { path = "../core" }
+chainmail-core = { path = "../core" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]

@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.app.Application
 import android.content.Context
@@ -24,22 +24,22 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.satchel_ffi.AccountInfo
-import uniffi.satchel_ffi.Action
-import uniffi.satchel_ffi.Answer
-import uniffi.satchel_ffi.Body
-import uniffi.satchel_ffi.Chosen
-import uniffi.satchel_ffi.Conversation
-import uniffi.satchel_ffi.Folder
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Listing
-import uniffi.satchel_ffi.Message
-import uniffi.satchel_ffi.Place
-import uniffi.satchel_ffi.Progress
-import uniffi.satchel_ffi.Satchel
-import uniffi.satchel_ffi.Status
-import uniffi.satchel_ffi.Unsent
-import uniffi.satchel_ffi.isLarge
+import uniffi.chainmail_ffi.AccountInfo
+import uniffi.chainmail_ffi.Action
+import uniffi.chainmail_ffi.Answer
+import uniffi.chainmail_ffi.Body
+import uniffi.chainmail_ffi.Chosen
+import uniffi.chainmail_ffi.Conversation
+import uniffi.chainmail_ffi.Folder
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Listing
+import uniffi.chainmail_ffi.Message
+import uniffi.chainmail_ffi.Place
+import uniffi.chainmail_ffi.Progress
+import uniffi.chainmail_ffi.Chainmail
+import uniffi.chainmail_ffi.Status
+import uniffi.chainmail_ffi.Unsent
+import uniffi.chainmail_ffi.isLarge
 
 enum class Screen { MAIL, SETTINGS, ADD_ACCOUNT, JOURNAL, ACCOUNT, UNSENT }
 
@@ -97,7 +97,7 @@ sealed interface FolderChange {
 
 /** What's on screen. Everything slow happens in the core, off the main thread. */
 class Model(application: Application) : AndroidViewModel(application) {
-    val app = application as SatchelApp
+    val app = application as ChainmailApp
 
     var screen by mutableStateOf(Screen.MAIL)
     var accounts by mutableStateOf<List<AccountInfo>?>(null)
@@ -148,7 +148,7 @@ class Model(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun reload(mail: Satchel) {
+    private suspend fun reload(mail: Chainmail) {
         val wanted = place
         class Now(
             val accounts: List<AccountInfo>,
@@ -361,14 +361,14 @@ class Model(application: Application) : AndroidViewModel(application) {
         markRead(it, account, thread, from)
     }
 
-    private suspend fun markRead(mail: Satchel, account: String, thread: String, from: Place) {
+    private suspend fun markRead(mail: Chainmail, account: String, thread: String, from: Place) {
         app.dismiss(account, thread)
         io { mail.setUnread(listOf(Chosen(account, thread, from)), false) }
         app.changed(account)
     }
 
     /** Replies that arrive while it's open are added, and the one being read stays put. */
-    private suspend fun refreshOpened(mail: Satchel, was: Opened) {
+    private suspend fun refreshOpened(mail: Chainmail, was: Opened) {
         val messages = io { mail.messages(was.account, was.thread, was.place) } ?: return
         if (messages == was.messages || messages.isEmpty()) return
         val now = opened ?: return
@@ -394,7 +394,7 @@ class Model(application: Application) : AndroidViewModel(application) {
         load(it, message, images = true)
     }
 
-    private suspend fun load(mail: Satchel, message: Message, images: Boolean) {
+    private suspend fun load(mail: Chainmail, message: Message, images: Boolean) {
         val now = opened ?: return
         val body = io { mail.body(now.account, message.id, message.address, images) } ?: return
         opened?.takeIf { it.current == message.id }?.let { opened = it.copy(body = body) }
@@ -716,7 +716,7 @@ class Model(application: Application) : AndroidViewModel(application) {
 
     fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_LONG).show()
 
-    fun withMail(work: suspend (Satchel) -> Unit) {
+    fun withMail(work: suspend (Chainmail) -> Unit) {
         val mail = app.mail.value ?: return
         viewModelScope.launch { work(mail) }
     }

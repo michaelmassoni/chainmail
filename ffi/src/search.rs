@@ -1,9 +1,9 @@
 //! Finding mail, here as you type and on the server when asked.
 
-use satchel_core::store::{Filter, View};
+use chainmail_core::store::{Filter, View};
 
 use crate::writing::{Unsent, unsent};
-use crate::{Conversation, Place, Problem, Result, Satchel, conversation, lock, wait};
+use crate::{Chainmail, Conversation, Place, Problem, Result, conversation, lock, wait};
 
 /// Where to look, and for what kind of mail.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -53,7 +53,7 @@ impl From<Narrowed> for Filter {
 }
 
 #[uniffi::export]
-impl Satchel {
+impl Chainmail {
     /// Mail on this device with all of these words, or words that start with them. Without any,
     /// only a filter for unread mail, stars or attachments finds something.
     pub fn search(&self, text: String, narrowed: Narrowed) -> Result<Results> {

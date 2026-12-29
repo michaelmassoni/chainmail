@@ -10,7 +10,7 @@ use crate::{Error, Result, tls};
 /// How a sender lets you unsubscribe, the easiest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Way {
-    /// Satchel can ask by itself (RFC 8058).
+    /// Chainmail can ask by itself (RFC 8058).
     Ask(Url),
     /// A page to open in the browser.
     Page(Url),
@@ -291,7 +291,7 @@ mod tests {
             seen.ends_with("\r\n\r\nlist-unsubscribe=one-click"),
             "{seen}"
         );
-        for private in ["cookie", "authorization", "referer", "satchel"] {
+        for private in ["cookie", "authorization", "referer", "chainmail"] {
             assert!(!seen.contains(private), "{private}");
         }
         for reply in [

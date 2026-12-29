@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.annotation.SuppressLint
 import android.content.ClipData

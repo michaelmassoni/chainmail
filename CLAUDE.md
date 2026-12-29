@@ -1,7 +1,7 @@
-# Satchel
+# Chainmail
 
 A minimal native email app for Linux (Rust core, GTK4 + libadwaita) and Android (Kotlin, Compose, on
-the same core). App ID `io.github.michaelmassoni.Satchel`, binary `satchel`.
+the same core). App ID `io.github.michaelmassoni.Chainmail`, binary `chainmail`.
 
 Read before working:
 - `docs/decisions.md`: why it behaves as it does. Read before changing behaviour, and add to it after

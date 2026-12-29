@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.background
@@ -77,12 +77,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import uniffi.satchel_ffi.Folder
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Listing
-import uniffi.satchel_ffi.Place
-import uniffi.satchel_ffi.Status
-import uniffi.satchel_ffi.allowed
+import uniffi.chainmail_ffi.Folder
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Listing
+import uniffi.chainmail_ffi.Place
+import uniffi.chainmail_ffi.Status
+import uniffi.chainmail_ffi.allowed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -424,7 +424,7 @@ private fun Folders(model: Model, drawer: DrawerState) {
         LazyColumn(Modifier.weight(1f)) {
             item {
                 Text(
-                    "Satchel",
+                    "Chainmail",
                     Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
                     style = MaterialTheme.typography.titleMedium,
                 )

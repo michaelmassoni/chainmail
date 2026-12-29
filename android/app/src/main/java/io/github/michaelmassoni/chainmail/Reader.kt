@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,13 +64,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import uniffi.satchel_ffi.Action
-import uniffi.satchel_ffi.Attachment
-import uniffi.satchel_ffi.Body
-import uniffi.satchel_ffi.Message
-import uniffi.satchel_ffi.Piece
-import uniffi.satchel_ffi.Unsubscribe
-import uniffi.satchel_ffi.allowed
+import uniffi.chainmail_ffi.Action
+import uniffi.chainmail_ffi.Attachment
+import uniffi.chainmail_ffi.Body
+import uniffi.chainmail_ffi.Message
+import uniffi.chainmail_ffi.Piece
+import uniffi.chainmail_ffi.Unsubscribe
+import uniffi.chainmail_ffi.allowed
 
 /** Earlier messages beyond this many are folded away until asked for. */
 private const val EARLIER = 3
@@ -260,7 +260,7 @@ private fun Leave(model: Model, message: Message, way: Unsubscribe) {
     AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text("Unsubscribe?") },
-        text = { Text("Satchel will ask ${way.site} to take you off its mailing list.") },
+        text = { Text("Chainmail will ask ${way.site} to take you off its mailing list.") },
         confirmButton = {
             TextButton(onClick = { asking = false; model.unsubscribe(message) }) { Text("Unsubscribe") }
         },

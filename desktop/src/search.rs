@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::store::{Filter, Folder, Role, Thread, View};
 use gtk::glib;
-use satchel_core::store::{Filter, Folder, Role, Thread, View};
 
 use crate::list::Place;
 use crate::window::App;
@@ -205,7 +205,7 @@ impl App {
             .build();
         let mut views = vec![None];
         list.append(&crate::sidebar::row(
-            "satchel-search-symbolic",
+            "chainmail-search-symbolic",
             "Everywhere",
             0,
         ));
@@ -485,7 +485,7 @@ const KEYS: &[(&str, Keys)] = &[
         ],
     ),
     (
-        "Satchel",
+        "Chainmail",
         &[
             ("slash", "Search", action!("win.search")),
             ("<Control>f", "Search", Key::Elsewhere),
@@ -506,7 +506,7 @@ mod tests {
     #[ignore = "needs a display: build-aux/ui-tests.sh"]
     fn searching_acts_on_the_folder_each_result_is_in() {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would open your real mail"
         );
         for (_, list) in KEYS {
@@ -545,7 +545,7 @@ mod tests {
         WidgetExt::activate_action(&this.window, "win.archive", None).unwrap();
         this.store.undo().unwrap();
         this.settle();
-        let draft = satchel_core::compose::Draft {
+        let draft = chainmail_core::compose::Draft {
             subject: "Agreeable plan for Marcus".into(),
             ..Default::default()
         };

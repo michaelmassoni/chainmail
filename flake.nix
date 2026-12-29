@@ -1,5 +1,5 @@
 {
-  description = "Satchel - a minimal native email app (GTK4 + Rust)";
+  description = "Chainmail - a minimal native email app (GTK4 + Rust)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -7,22 +7,22 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
-      id = "io.github.michaelmassoni.Satchel";
+      id = "io.github.michaelmassoni.Chainmail";
       libs = with pkgs; [ gtk4 libadwaita webkitgtk_6_0 glib-networking dconf gsettings-desktop-schemas ];
     in
     {
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
-        pname = "satchel";
+        pname = "chainmail";
         version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
         src = pkgs.lib.cleanSource ./.;
         cargoLock.lockFile = ./Cargo.lock;
-        cargoBuildFlags = [ "-p" "satchel" ];
+        cargoBuildFlags = [ "-p" "chainmail" ];
         doCheck = false; # tests run in the dev shell
         nativeBuildInputs = with pkgs; [ pkg-config glib wrapGAppsHook4 ];
         # nixpkgs links these from the system instead of using the crates' bundled copies.
         buildInputs = libs ++ [ pkgs.aws-lc pkgs.sqlite ];
         postInstall = ''
-          install -Dm644 desktop/data/symbolic/LICENSE-lucide $out/share/licenses/satchel/LICENSE-lucide
+          install -Dm644 desktop/data/symbolic/LICENSE-lucide $out/share/licenses/chainmail/LICENSE-lucide
           install -Dm644 desktop/data/${id}.desktop $out/share/applications/${id}.desktop
           install -Dm644 desktop/data/${id}.metainfo.xml $out/share/metainfo/${id}.metainfo.xml
           cp -r desktop/data/icons $out/share/icons
@@ -30,7 +30,7 @@
         meta = {
           description = "A minimal native email app";
           license = pkgs.lib.licenses.gpl3Plus;
-          mainProgram = "satchel";
+          mainProgram = "chainmail";
           platforms = pkgs.lib.platforms.linux;
         };
       };

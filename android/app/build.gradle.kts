@@ -10,12 +10,12 @@ plugins {
 val appVersion = "0.9.1"
 
 android {
-    namespace = "io.github.michaelmassoni.satchel"
+    namespace = "io.github.michaelmassoni.chainmail"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "io.github.michaelmassoni.Satchel"
+        applicationId = "io.github.michaelmassoni.Chainmail"
         minSdk = 31
         targetSdk = 37
         versionName = appVersion
@@ -25,13 +25,13 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
-    val keystore = System.getenv("SATCHEL_KEYSTORE")
+    val keystore = System.getenv("CHAINMAIL_KEYSTORE")
     if (keystore != null) {
         signingConfigs.create("release") {
             storeFile = file(keystore)
-            storePassword = System.getenv("SATCHEL_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("SATCHEL_KEY_ALIAS") ?: "satchel"
-            keyPassword = System.getenv("SATCHEL_KEYSTORE_PASSWORD")
+            storePassword = System.getenv("CHAINMAIL_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("CHAINMAIL_KEY_ALIAS") ?: "satchel"
+            keyPassword = System.getenv("CHAINMAIL_KEYSTORE_PASSWORD")
         }
     }
 
@@ -82,20 +82,20 @@ abstract class CargoNdk @Inject constructor(private val exec: ExecOperations) : 
             workingDir = ffi
             commandLine(
                 "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64",
-                "-o", jniLibs.get().asFile.path, "build", "--release", "-p", "satchel-ffi",
+                "-o", jniLibs.get().asFile.path, "build", "--release", "-p", "chainmail-ffi",
             )
         }
         // The release libraries are stripped of UniFFI's metadata, so read it
         // from an unstripped host build.
         exec.exec {
             workingDir = ffi
-            commandLine("cargo", "build", "-q", "-p", "satchel-ffi")
+            commandLine("cargo", "build", "-q", "-p", "chainmail-ffi")
         }
         exec.exec {
             workingDir = ffi
             commandLine(
                 "cargo", "run", "-q", "-p", "uniffi-bindgen", "--", "generate",
-                "--library", "target/debug/libsatchel_ffi.so",
+                "--library", "target/debug/libchainmail_ffi.so",
                 "--language", "kotlin", "--no-format", "--out-dir", bindings.get().asFile.path,
             )
         }

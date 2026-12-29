@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.app.AlarmManager
 import android.app.Notification
@@ -20,13 +20,13 @@ import android.os.SystemClock
 class MailService : Service() {
     private val network = object : ConnectivityManager.NetworkCallback() {
         // The old connections went with the old network, and may take minutes to notice.
-        override fun onAvailable(network: Network) = (application as SatchelApp).check()
+        override fun onAvailable(network: Network) = (application as ChainmailApp).check()
     }
 
     override fun onCreate() {
         super.onCreate()
-        val app = application as SatchelApp
-        val notification = Notification.Builder(this, SatchelApp.CONNECTED)
+        val app = application as ChainmailApp
+        val notification = Notification.Builder(this, ChainmailApp.CONNECTED)
             .setSmallIcon(R.drawable.ic_mail)
             .setContentTitle("Waiting for new mail")
             .setContentIntent(app.open())
@@ -42,7 +42,7 @@ class MailService : Service() {
 
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
-        (application as SatchelApp).journal.note("Service stopped")
+        (application as ChainmailApp).journal.note("Service stopped")
         super.onDestroy()
     }
 
@@ -55,7 +55,7 @@ class MailService : Service() {
             } catch (e: IllegalStateException) {
                 // Android refuses while the app is in the background, unless it may ignore
                 // battery limits. The next alarm or opening the app tries again.
-                (context.applicationContext as SatchelApp).journal.note("Service refused")
+                (context.applicationContext as ChainmailApp).journal.note("Service refused")
             }
         }
     }
@@ -67,7 +67,7 @@ class MailService : Service() {
  */
 class Waker : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext as SatchelApp
+        val app = context.applicationContext as ChainmailApp
         if (intent.action != null) app.journal.note("Woken by ${intent.action?.substringAfterLast('.')}")
         app.check()
         val signedIn = app.mail.value?.accounts()?.isNotEmpty()

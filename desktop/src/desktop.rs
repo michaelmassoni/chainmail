@@ -10,7 +10,7 @@
 //! dark mode / accent color via its own portal query.
 //!
 //! The icon theme stays Adwaita (bundled with libadwaita): the app only uses
-//! a handful of symbolic icons. Set SATCHEL_SYSTEM_ICONS=1 to use the system
+//! a handful of symbolic icons. Set CHAINMAIL_SYSTEM_ICONS=1 to use the system
 //! icon theme and portals as usual.
 
 use gtk::gio;
@@ -20,7 +20,7 @@ use gtk::prelude::*;
 pub fn before_gtk_init() {
     let flatpak = std::path::Path::new("/.flatpak-info").exists();
     if flatpak
-        || std::env::var_os("SATCHEL_SYSTEM_ICONS").is_some()
+        || std::env::var_os("CHAINMAIL_SYSTEM_ICONS").is_some()
         || std::env::var_os("GDK_DEBUG").is_some()
     {
         return;
@@ -73,7 +73,7 @@ pub fn apply_settings() {
     let Some(gtk_settings) = gtk::Settings::default() else {
         return;
     };
-    if std::env::var_os("SATCHEL_SYSTEM_ICONS").is_none() {
+    if std::env::var_os("CHAINMAIL_SYSTEM_ICONS").is_none() {
         gtk_settings.set_gtk_icon_theme_name(Some("Adwaita"));
     }
     let portals_off = std::env::var("GDK_DEBUG").is_ok_and(|v| v.contains("no-portals"));

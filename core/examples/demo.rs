@@ -1,13 +1,13 @@
 //! Fills a folder with invented mail, for screenshots: `cargo run --example demo -- DIR [COUNT]`.
-//! Open it with `SATCHEL_DATA=DIR satchel`.
+//! Open it with `CHAINMAIL_DATA=DIR chainmail`.
 
 use std::path::Path;
 
-use satchel_core::accounts::{Account, Login, Paths, Security, Server, Settings};
-use satchel_core::message;
-use satchel_core::store::{Incoming, LEVEL, Role, Store};
+use chainmail_core::accounts::{Account, Login, Paths, Security, Server, Settings};
+use chainmail_core::message;
+use chainmail_core::store::{Incoming, LEVEL, Role, Store};
 
-fn main() -> satchel_core::Result<()> {
+fn main() -> chainmail_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let dir = Path::new(args.get(1).expect("a folder to create"));
     let extra: u32 = args.get(2).map_or(0, |n| n.parse().expect("a number"));

@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Satchel
+Name=Chainmail
 GenericName=Email
 Comment=Minimal email
-Exec=satchel %u
-Icon=io.github.michaelmassoni.Satchel
+Exec=chainmail %u
+Icon=io.github.michaelmassoni.Chainmail
 Terminal=false
 MimeType=x-scheme-handler/mailto;
 Categories=Network;Email;
 Keywords=mail;email;inbox;
 StartupNotify=true
-StartupWMClass=io.github.michaelmassoni.Satchel
+StartupWMClass=io.github.michaelmassoni.Chainmail

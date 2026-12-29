@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::store::{Thread, View};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use satchel_core::store::{Thread, View};
 
 /// A conversation, as `(account, thread)`.
 pub type Key = (String, String);
@@ -67,7 +67,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Row {
-        const NAME: &'static str = "SatchelRow";
+        const NAME: &'static str = "ChainmailRow";
         type Type = super::Row;
         type ParentType = gtk::Box;
     }
@@ -103,10 +103,11 @@ mod imp {
             }
             self.dot.set_valign(gtk::Align::Center);
             self.dot.add_css_class("unread-dot");
-            self.clip.set_icon_name(Some("satchel-attachment-symbolic"));
+            self.clip
+                .set_icon_name(Some("chainmail-attachment-symbolic"));
             self.clip.set_pixel_size(12);
             self.clip.add_css_class("dim-label");
-            self.star.set_icon_name(Some("satchel-starred-symbolic"));
+            self.star.set_icon_name(Some("chainmail-starred-symbolic"));
             self.star.set_pixel_size(12);
             self.star.add_css_class("starred");
             self.account.set_valign(gtk::Align::Center);
@@ -243,7 +244,7 @@ impl Row {
     }
 }
 
-pub const COLOUR_CLASSES: [&str; satchel_core::accounts::COLOURS.len()] = [
+pub const COLOUR_CLASSES: [&str; chainmail_core::accounts::COLOURS.len()] = [
     "account-0",
     "account-1",
     "account-2",

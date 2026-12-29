@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.net.Uri
 import android.text.format.Formatter
@@ -74,13 +74,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
-import uniffi.satchel_ffi.Answer
-import uniffi.satchel_ffi.Letter
-import uniffi.satchel_ffi.Progress
-import uniffi.satchel_ffi.Senders
-import uniffi.satchel_ffi.Typed
-import uniffi.satchel_ffi.Unsent
-import uniffi.satchel_ffi.complete
+import uniffi.chainmail_ffi.Answer
+import uniffi.chainmail_ffi.Letter
+import uniffi.chainmail_ffi.Progress
+import uniffi.chainmail_ffi.Senders
+import uniffi.chainmail_ffi.Typed
+import uniffi.chainmail_ffi.Unsent
+import uniffi.chainmail_ffi.complete
 
 /** What the user is being asked about the message they're writing. */
 enum class Ask { CLOSE, DISCARD, LARGE, NO_FILE }

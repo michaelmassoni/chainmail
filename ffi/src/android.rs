@@ -5,7 +5,7 @@ use jni::objects::{JClass, JObject};
 use jni::{EnvUnowned, jni_mangle};
 
 /// `Native.start(context)` in Kotlin. Must come before anything else, and only once.
-#[jni_mangle("io.github.michaelmassoni.satchel.Native")]
+#[jni_mangle("io.github.michaelmassoni.chainmail.Native")]
 pub fn start<'a>(mut env: EnvUnowned<'a>, _class: JClass<'a>, context: JObject<'a>) {
     env.with_env(|env| {
         let vm = env.get_java_vm()?;

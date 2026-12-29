@@ -1,14 +1,14 @@
 //! Shows HTML mail without trusting it.
 //!
 //! Two independent barriers stop a message contacting anyone: the content policy that
-//! `satchel_core::message::html_page` puts first, and a web view whose only route to the network
+//! `chainmail_core::message::html_page` puts first, and a web view whose only route to the network
 //! is a proxy that doesn't exist. "Load images" uses a second view that does have a network.
 
 use std::cell::OnceCell;
 
 use adw::prelude::*;
+use chainmail_core::message::html_page;
 use gtk::glib;
-use satchel_core::message::html_page;
 use webkit::prelude::*;
 use webkit::{
     NavigationPolicyDecision, NavigationType, NetworkProxyMode, NetworkProxySettings,

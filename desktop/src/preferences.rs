@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::accounts::{ALL_DAYS, Account, COLOURS, Login, Settings};
 use gtk::{gio, glib};
-use satchel_core::accounts::{ALL_DAYS, Account, COLOURS, Login, Settings};
 
 use crate::background;
 use crate::list::COLOUR_CLASSES;
@@ -85,7 +85,7 @@ fn general(app: &Rc<App>) -> adw::PreferencesPage {
             .title(glib::markup_escape_text(&title))
             .build();
         let remove = gtk::Button::builder()
-            .icon_name("satchel-trash-symbolic")
+            .icon_name("chainmail-trash-symbolic")
             .tooltip_text("Stop Loading Automatically")
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
@@ -183,7 +183,7 @@ fn how_far_back(app: &Rc<App>) -> adw::PreferencesGroup {
 
 const MAIL_LINKS: &str = "x-scheme-handler/mailto";
 
-/// Satchel as the desktop knows it. `None` if it isn't installed.
+/// Chainmail as the desktop knows it. `None` if it isn't installed.
 fn installed() -> Option<gio::AppInfo> {
     let id = format!("{}.desktop", crate::APP_ID);
     let apps = gio::AppInfo::all();
@@ -213,19 +213,19 @@ fn mail_links(app: &Rc<App>) -> adw::PreferencesGroup {
             button.set_visible(!is_default);
             button.set_sensitive(found);
             row.set_subtitle(if is_default {
-                "Satchel opens when you click an email address"
+                "Chainmail opens when you click an email address"
             } else if found {
-                "Open Satchel when you click an email address"
+                "Open Chainmail when you click an email address"
             } else {
-                "Satchel has to be installed first"
+                "Chainmail has to be installed first"
             });
         }
     };
     show();
     let app = app.clone();
     button.connect_clicked(move |_| {
-        if let Some(satchel) = installed()
-            && let Err(e) = satchel.set_as_default_for_type(MAIL_LINKS)
+        if let Some(chainmail) = installed()
+            && let Err(e) = chainmail.set_as_default_for_type(MAIL_LINKS)
         {
             app.alert("Couldn't Change This", e.message());
         }
@@ -243,7 +243,7 @@ fn accounts_page(
 ) -> (adw::PreferencesPage, Vec<(String, Edit)>) {
     let page = adw::PreferencesPage::builder()
         .title("Accounts")
-        .icon_name("satchel-inbox-symbolic")
+        .icon_name("chainmail-inbox-symbolic")
         .build();
     let mut edits: Vec<(String, Edit)> = Vec::new();
     let accounts = app.accounts.borrow().clone();
@@ -409,7 +409,7 @@ fn colour_row(
 impl App {
     pub fn change_preferences(
         &self,
-        change: impl FnOnce(&mut satchel_core::accounts::Preferences),
+        change: impl FnOnce(&mut chainmail_core::accounts::Preferences),
     ) {
         change(&mut self.preferences.borrow_mut());
         let saved = self
@@ -442,7 +442,7 @@ impl App {
 }
 
 /// Shared between the window and the reading pane.
-pub type Shared = Rc<RefCell<satchel_core::accounts::Preferences>>;
+pub type Shared = Rc<RefCell<chainmail_core::accounts::Preferences>>;
 
 #[cfg(test)]
 mod tests {
@@ -468,7 +468,7 @@ mod tests {
     #[ignore = "needs a display: build-aux/ui-tests.sh"]
     fn becomes_the_default_mail_app_when_asked() {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would change your real settings"
         );
         let app = adw::Application::builder()

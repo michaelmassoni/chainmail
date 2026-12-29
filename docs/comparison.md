@@ -1,18 +1,18 @@
 # Compared with other mail apps
 
-Written on 2026-12-29 about Apple Mail, Gmail, Outlook and Thunderbird. Satchel's side was checked in
+Written on 2026-12-29 about Apple Mail, Gmail, Outlook and Thunderbird. Chainmail's side was checked in
 the code. Theirs is partly from their help pages and partly general knowledge. No reliable survey says how
 often each feature is used, so the order is a judgement: how many of the four have it, how often it
 would come up, and whether it suits a minimal app. Check a row again before building on it.
 
-Satchel already has what they share: several accounts, a unified inbox, conversations, folders, search
+Chainmail already has what they share: several accounts, a unified inbox, conversations, folders, search
 here and on the server, archive, delete, move, spam, swipes, selecting several, attachments,
 signatures, address suggestions, stars, unsubscribing, a question about forgotten attachments, blocked
 remote images, undo send, instant mail and notifications.
 
 ## Missing, most useful first
 
-| | Feature | Who has it | In Satchel today | Effort |
+| | Feature | Who has it | In Chainmail today | Effort |
 |---|---|---|---|---|
 | 1 | **Drafts on every device** | all | drafts stay where they're written; the server's Drafts can be read, not continued | large: uploads, replacing old copies, conflicts |
 | 2 | **Search by sender or date** | all | words match anywhere; filters for unread, stars, attachments and folder | medium: the index already has people in a column of their own |

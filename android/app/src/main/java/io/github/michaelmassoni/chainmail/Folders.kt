@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,8 +35,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import uniffi.satchel_ffi.Folder
-import uniffi.satchel_ffi.Kind
+import uniffi.chainmail_ffi.Folder
+import uniffi.chainmail_ffi.Kind
 
 /** Asks for a folder's name, its place, or both if it's new. */
 @Composable

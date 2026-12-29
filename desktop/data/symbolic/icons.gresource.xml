@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/io/github/michaelmassoni/Satchel/icons/scalable/actions">
-    <file>satchel-archive-symbolic.svg</file>
-    <file>satchel-attachment-symbolic.svg</file>
-    <file>satchel-compose-symbolic.svg</file>
-    <file>satchel-drafts-symbolic.svg</file>
-    <file>satchel-folder-symbolic.svg</file>
-    <file>satchel-inbox-symbolic.svg</file>
-    <file>satchel-junk-symbolic.svg</file>
-    <file>satchel-reply-symbolic.svg</file>
-    <file>satchel-sent-symbolic.svg</file>
-    <file>satchel-sidebar-symbolic.svg</file>
-    <file>satchel-star-symbolic.svg</file>
-    <file>satchel-starred-symbolic.svg</file>
-    <file>satchel-trash-symbolic.svg</file>
-    <file>satchel-unread-symbolic.svg</file>
-    <file>satchel-search-symbolic.svg</file>
-    <file>satchel-read-symbolic.svg</file>
-    <file>satchel-select-symbolic.svg</file>
-    <file>satchel-select-all-symbolic.svg</file>
-    <file>satchel-menu-symbolic.svg</file>
-    <file>satchel-more-symbolic.svg</file>
+  <gresource prefix="/io/github/michaelmassoni/Chainmail/icons/scalable/actions">
+    <file>chainmail-archive-symbolic.svg</file>
+    <file>chainmail-attachment-symbolic.svg</file>
+    <file>chainmail-compose-symbolic.svg</file>
+    <file>chainmail-drafts-symbolic.svg</file>
+    <file>chainmail-folder-symbolic.svg</file>
+    <file>chainmail-inbox-symbolic.svg</file>
+    <file>chainmail-junk-symbolic.svg</file>
+    <file>chainmail-reply-symbolic.svg</file>
+    <file>chainmail-sent-symbolic.svg</file>
+    <file>chainmail-sidebar-symbolic.svg</file>
+    <file>chainmail-star-symbolic.svg</file>
+    <file>chainmail-starred-symbolic.svg</file>
+    <file>chainmail-trash-symbolic.svg</file>
+    <file>chainmail-unread-symbolic.svg</file>
+    <file>chainmail-search-symbolic.svg</file>
+    <file>chainmail-read-symbolic.svg</file>
+    <file>chainmail-select-symbolic.svg</file>
+    <file>chainmail-select-all-symbolic.svg</file>
+    <file>chainmail-menu-symbolic.svg</file>
+    <file>chainmail-more-symbolic.svg</file>
   </gresource>
 </gresources>

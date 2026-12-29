@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.accounts.Account
 import android.content.Context
@@ -16,8 +16,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import uniffi.satchel_ffi.Secrets
-import uniffi.satchel_ffi.Unavailable
+import uniffi.chainmail_ffi.Secrets
+import uniffi.chainmail_ffi.Unavailable
 
 /**
  * Passwords, encrypted with a key that never leaves Android's Keystore. Google sign-ins aren't
@@ -84,7 +84,7 @@ class Vault(private val context: Context) : Secrets {
 
     companion object {
         private const val STORE = "AndroidKeyStore"
-        private const val ALIAS = "satchel"
+        private const val ALIAS = "chainmail"
         private const val CIPHER = "AES/GCM/NoPadding"
         private const val IV = 12
 

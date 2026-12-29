@@ -4,8 +4,6 @@
 
 use std::sync::OnceLock;
 
-#[cfg(not(target_os = "android"))]
-use crate::APP_ID;
 use crate::{Error, Result, Secret};
 
 /// Somewhere else to keep secrets. Its methods may block.
@@ -85,10 +83,11 @@ pub async fn forget(address: &str, kind: Kind) -> Result<()> {
 #[cfg(not(target_os = "android"))]
 mod desktop {
     use super::*;
+    use crate::{APP_ID, FORMER_APP_ID};
 
-    fn attributes(address: &str, kind: Kind) -> [(&'static str, String); 3] {
+    fn attributes(app: &str, address: &str, kind: Kind) -> [(&'static str, String); 3] {
         [
-            ("application", APP_ID.to_owned()),
+            ("application", app.to_owned()),
             ("account", address.to_lowercase()),
             ("kind", kind.id().to_owned()),
         ]
@@ -101,18 +100,44 @@ mod desktop {
     }
 
     pub async fn save(address: &str, kind: Kind, secret: &Secret) -> Result<()> {
-        let label = format!("Satchel: {address}");
+        let label = format!("Chainmail: {address}");
         open()
             .await?
-            .create_item(&label, &attributes(address, kind), secret.expose(), true)
+            .create_item(
+                &label,
+                &attributes(APP_ID, address, kind),
+                secret.expose(),
+                true,
+            )
             .await?;
         Ok(())
     }
 
+    /// A sign-in saved under the app's former name is moved to the new one when first needed.
     pub async fn load(address: &str, kind: Kind) -> Result<Option<Secret>> {
-        let items = open()
-            .await?
-            .search_items(&attributes(address, kind))
+        let keyring = open().await?;
+        if let Some(secret) = find(&keyring, APP_ID, address, kind).await? {
+            return Ok(Some(secret));
+        }
+        let Some(secret) = find(&keyring, FORMER_APP_ID, address, kind).await? else {
+            return Ok(None);
+        };
+        save(address, kind, &secret).await?;
+        // If this fails, it's only a spare copy. `forget` removes it too.
+        let _ = keyring
+            .delete(&attributes(FORMER_APP_ID, address, kind))
+            .await;
+        Ok(Some(secret))
+    }
+
+    async fn find(
+        keyring: &oo7::Keyring,
+        app: &str,
+        address: &str,
+        kind: Kind,
+    ) -> Result<Option<Secret>> {
+        let items = keyring
+            .search_items(&attributes(app, address, kind))
             .await?;
         let Some(item) = items.first() else {
             return Ok(None);
@@ -122,7 +147,20 @@ mod desktop {
     }
 
     pub async fn forget(address: &str, kind: Kind) -> Result<()> {
-        open().await?.delete(&attributes(address, kind)).await?;
+        let keyring = open().await?;
+        for app in [APP_ID, FORMER_APP_ID] {
+            keyring.delete(&attributes(app, address, kind)).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn save_as_former(address: &str, kind: Kind, secret: &Secret) -> Result<()> {
+        let attributes = attributes(FORMER_APP_ID, address, kind);
+        open()
+            .await?
+            .create_item("Satchel test", &attributes, secret.expose(), true)
+            .await?;
         Ok(())
     }
 }
@@ -156,7 +194,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a desktop keyring"]
     async fn saves_replaces_and_forgets() {
-        let (who, kind) = ("keyring-test@satchel.invalid", Kind::Password);
+        let (who, kind) = ("keyring-test@chainmail.invalid", Kind::Password);
         save(who, kind, &Secret::new("one")).await.unwrap();
         save(who, kind, &Secret::new("two")).await.unwrap();
         let loaded = load(who, kind).await.unwrap();
@@ -164,6 +202,21 @@ mod tests {
         forget(who, kind).await.unwrap();
         assert_eq!(loaded, Some(Secret::new("two")));
         assert_eq!(other, None);
+        assert_eq!(load(who, kind).await.unwrap(), None);
+    }
+
+    /// Uses the real desktop keyring, and cleans up after itself.
+    #[tokio::test]
+    #[ignore = "needs a desktop keyring"]
+    async fn finds_sign_ins_from_before_the_app_was_renamed() {
+        let (who, kind) = ("former-test@chainmail.invalid", Kind::Password);
+        let secret = Secret::new("old");
+        desktop::save_as_former(who, kind, &secret).await.unwrap();
+        let first = load(who, kind).await.unwrap();
+        let again = load(who, kind).await.unwrap();
+        forget(who, kind).await.unwrap();
+        assert_eq!(first, Some(secret.clone()));
+        assert_eq!(again, Some(secret));
         assert_eq!(load(who, kind).await.unwrap(), None);
     }
 }

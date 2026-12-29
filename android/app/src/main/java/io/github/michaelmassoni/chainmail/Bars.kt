@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,12 +46,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import uniffi.satchel_ffi.Action
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Narrowed
-import uniffi.satchel_ffi.Place
-import uniffi.satchel_ffi.Reading
-import uniffi.satchel_ffi.Results
+import uniffi.chainmail_ffi.Action
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Narrowed
+import uniffi.chainmail_ffi.Place
+import uniffi.chainmail_ffi.Reading
+import uniffi.chainmail_ffi.Results
 
 enum class OnServer { READY, BUSY, NOTHING }
 
@@ -155,7 +155,7 @@ private fun FolderBar(model: Model, scroll: TopAppBarScrollBehavior, openFolders
 private fun SelectBar(model: Model, selected: List<Listed>, scroll: TopAppBarScrollBehavior) {
     // Only what makes sense for all of them.
     val allowed = remember(selected) {
-        selected.map { uniffi.satchel_ffi.allowed(model.kindOf(it.place)) }
+        selected.map { uniffi.chainmail_ffi.allowed(model.kindOf(it.place)) }
     }
     val chosen = selected.map { it.chosen() }
     fun act(action: Action) = model.actLater(chosen, action)

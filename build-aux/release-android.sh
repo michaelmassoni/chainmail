@@ -4,9 +4,9 @@
 # With --build, only builds and signs.
 set -eu
 cd "$(dirname "$0")/.."
-keys="${SATCHEL_KEYS:-$HOME/.local/share/satchel-signing}"
+keys="${CHAINMAIL_KEYS:-$HOME/.local/share/satchel-signing}"
 version=$(sed -n 's/^val appVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
-apk="android/app/build/satchel-android-$version.apk"
+apk="android/app/build/chainmail-android-$version.apk"
 
 if [ "${1:-}" != --build ]; then
   [ -z "$(git status --porcelain)" ] || { echo "commit first" >&2; exit 1; }
@@ -14,9 +14,9 @@ if [ "${1:-}" != --build ]; then
   [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "push first" >&2; exit 1; }
 fi
 
-export SATCHEL_KEYSTORE="$keys/satchel-release.jks"
-SATCHEL_KEYSTORE_PASSWORD=$(cat "$keys/password.txt")
-export SATCHEL_KEYSTORE_PASSWORD
+export CHAINMAIL_KEYSTORE="$keys/satchel-release.jks"
+CHAINMAIL_KEYSTORE_PASSWORD=$(cat "$keys/password.txt")
+export CHAINMAIL_KEYSTORE_PASSWORD
 nix develop .#android -c sh -c 'cd android && gradle --no-daemon assembleRelease'
 cp android/app/build/outputs/apk/release/app-release.apk "$apk"
 # A debug-signed app couldn't be updated later.
@@ -27,4 +27,4 @@ echo "$apk"
 [ "${1:-}" != --build ] || exit 0
 
 gh release create "android-v$version" "$apk" --target "$(git rev-parse HEAD)" \
-  --title "Satchel Android $version" --generate-notes
+  --title "Chainmail Android $version" --generate-notes

@@ -4,11 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::accounts::is_public_domain;
+use chainmail_core::message;
+use chainmail_core::store::{Store, StoredMessage, View};
+use chainmail_core::unsubscribe::{self, Way};
 use gtk::{gio, glib, pango};
-use satchel_core::accounts::is_public_domain;
-use satchel_core::message;
-use satchel_core::store::{Store, StoredMessage, View};
-use satchel_core::unsubscribe::{self, Way};
 
 use crate::attachment;
 use crate::list::subject;
@@ -158,7 +158,7 @@ impl Reader {
         answers.append(Some("Forward"), Some("win.forward"));
         buttons.append(
             &adw::SplitButton::builder()
-                .icon_name("satchel-reply-symbolic")
+                .icon_name("chainmail-reply-symbolic")
                 .tooltip_text("Reply")
                 .dropdown_tooltip("Reply All or Forward")
                 .action_name("win.reply")
@@ -166,8 +166,8 @@ impl Reader {
                 .build(),
         );
         for (icon, text, action) in [
-            ("satchel-archive-symbolic", "Archive", "win.archive"),
-            ("satchel-trash-symbolic", "Delete", "win.delete"),
+            ("chainmail-archive-symbolic", "Archive", "win.archive"),
+            ("chainmail-trash-symbolic", "Delete", "win.delete"),
         ] {
             buttons.append(
                 &gtk::Button::builder()
@@ -178,7 +178,7 @@ impl Reader {
             );
         }
         let unread = gtk::Button::builder()
-            .icon_name("satchel-unread-symbolic")
+            .icon_name("chainmail-unread-symbolic")
             .tooltip_text("Mark as Unread")
             .action_name("win.mark-unread")
             .build();
@@ -186,7 +186,7 @@ impl Reader {
         let star = gtk::Button::builder().action_name("win.star").build();
         buttons.append(&star);
         let move_to = gtk::MenuButton::builder()
-            .icon_name("satchel-folder-symbolic")
+            .icon_name("chainmail-folder-symbolic")
             .tooltip_text("Move to Folder")
             .build();
         buttons.append(&move_to);
@@ -204,7 +204,7 @@ impl Reader {
             menu
         };
         let more = gtk::MenuButton::builder()
-            .icon_name("satchel-more-symbolic")
+            .icon_name("chainmail-more-symbolic")
             .tooltip_text("More")
             .menu_model(&more_menu(false))
             .build();
@@ -348,9 +348,9 @@ impl Reader {
 
     fn show_star(&self, starred: bool) {
         let (icon, text) = if starred {
-            ("satchel-starred-symbolic", "Remove Star")
+            ("chainmail-starred-symbolic", "Remove Star")
         } else {
-            ("satchel-star-symbolic", "Star")
+            ("chainmail-star-symbolic", "Star")
         };
         self.star.set_icon_name(icon);
         self.star.set_tooltip_text(Some(text));

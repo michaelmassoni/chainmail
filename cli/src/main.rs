@@ -3,17 +3,17 @@
 
 use std::process::{Command, ExitCode, Stdio};
 
-use satchel_core::google::{AccessToken, GoogleClient};
-use satchel_core::imap::Imap;
-use satchel_core::keyring::{self, Kind};
-use satchel_core::smtp;
+use chainmail_core::google::{AccessToken, GoogleClient};
+use chainmail_core::imap::Imap;
+use chainmail_core::keyring::{self, Kind};
+use chainmail_core::smtp;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage:
-  satchel-probe login  <client.json>             sign in through the browser, then check
-  satchel-probe check  <client.json> <address>   check again using the saved sign-in
-  satchel-probe forget <address>                 remove the saved sign-in";
+  chainmail-probe login  <client.json>             sign in through the browser, then check
+  chainmail-probe check  <client.json> <address>   check again using the saved sign-in
+  chainmail-probe forget <address>                 remove the saved sign-in";
 
 #[tokio::main]
 async fn main() -> ExitCode {

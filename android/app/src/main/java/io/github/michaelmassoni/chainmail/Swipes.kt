@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
@@ -56,8 +56,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.satchel_ffi.Action
-import uniffi.satchel_ffi.Allowed
+import uniffi.chainmail_ffi.Action
+import uniffi.chainmail_ffi.Allowed
 
 /** What a swipe can be set to do. Saved by name. */
 enum class Swipe(val title: String) {

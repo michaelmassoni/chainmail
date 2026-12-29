@@ -1,4 +1,4 @@
-//! Satchel's mail engine. Nothing in here knows about GTK.
+//! Chainmail's mail engine. Nothing in here knows about GTK.
 
 pub mod accounts;
 pub mod actions;
@@ -21,4 +21,6 @@ pub mod unsubscribe;
 pub use error::{Error, Result};
 pub use secret::Secret;
 
-pub const APP_ID: &str = "io.github.michaelmassoni.Satchel";
+pub const APP_ID: &str = "io.github.michaelmassoni.Chainmail";
+/// The app was called Satchel until 2026-12-29. Its sign-ins and files are carried over.
+pub const FORMER_APP_ID: &str = "io.github.michaelmassoni.Satchel";

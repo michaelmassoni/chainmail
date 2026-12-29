@@ -19,5 +19,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = "Satchel"
+rootProject.name = "Chainmail"
 include(":app")

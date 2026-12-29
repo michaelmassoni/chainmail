@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::store::{Folder, Role, Target, View};
 use gtk::{gdk, gio, glib};
-use satchel_core::store::{Folder, Role, Target, View};
 
 use crate::actions::Answer;
 use crate::list::Key;
@@ -269,7 +269,7 @@ mod tests {
 
     fn open() -> Rc<App> {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would open your real mail"
         );
         let app = adw::Application::builder()

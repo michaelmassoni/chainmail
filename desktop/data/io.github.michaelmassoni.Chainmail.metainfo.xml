@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.michaelmassoni.Satchel</id>
+  <id>io.github.michaelmassoni.Chainmail</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <name>Satchel</name>
+  <name>Chainmail</name>
   <summary>Email, and nothing else</summary>
   <developer id="io.github.michaelmassoni">
     <name>Michael Massoni</name>
   </developer>
   <description>
     <p>
-      Satchel is a small email app that looks at home on your desktop. It has no calendar, chat,
+      Chainmail is a small email app that looks at home on your desktop. It has no calendar, chat,
       feeds or tracking.
     </p>
     <ul>
@@ -21,8 +21,8 @@
       <li>Moving, deleting and sending can be undone</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.michaelmassoni.Satchel.desktop</launchable>
-  <url type="homepage">https://github.com/michaelmassoni/satchel</url>
+  <launchable type="desktop-id">io.github.michaelmassoni.Chainmail.desktop</launchable>
+  <url type="homepage">https://github.com/michaelmassoni/chainmail</url>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>

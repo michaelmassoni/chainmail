@@ -46,6 +46,10 @@ pub enum Error {
     Store(#[from] rusqlite::Error),
     #[error("couldn't read the settings file: {0}")]
     Settings(String),
+    #[error(
+        "Satchel, as Chainmail used to be called, is still open. Quit it, then open Chainmail again"
+    )]
+    FormerAppOpen,
     #[error("couldn't reach the saved passwords: {0}")]
     Vault(String),
     #[cfg(not(target_os = "android"))]

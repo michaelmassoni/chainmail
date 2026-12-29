@@ -1,12 +1,12 @@
 //! Writing mail. A message is saved as a draft from the start, and stays on this device until it's
 //! sent.
 
-use satchel_core::accounts::Account;
-use satchel_core::compose::{self, Draft, File};
-use satchel_core::store::{Outgoing, OutgoingState, View};
-use satchel_core::{Error, message};
+use chainmail_core::accounts::Account;
+use chainmail_core::compose::{self, Draft, File};
+use chainmail_core::store::{Outgoing, OutgoingState, View};
+use chainmail_core::{Error, message};
 
-use crate::{Place, Problem, Result, Satchel, lock};
+use crate::{Chainmail, Place, Problem, Result, lock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Answer {
@@ -110,7 +110,7 @@ fn on_its_way() -> Problem {
 }
 
 #[uniffi::export]
-impl Satchel {
+impl Chainmail {
     /// Starts a message from a `mailto:` link, or a blank one from an empty string. It's from the
     /// account of the folder being looked at, if that's just one.
     pub fn write(&self, link: String, place: Place) -> Result<Letter> {
@@ -317,7 +317,7 @@ impl Satchel {
     }
 }
 
-impl Satchel {
+impl Chainmail {
     /// The account that sends from an address.
     fn sender(&self, address: &str) -> Result<Account> {
         let accounts = lock(&self.accounts);

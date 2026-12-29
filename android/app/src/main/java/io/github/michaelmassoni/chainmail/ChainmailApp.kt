@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.app.Application
 import android.app.NotificationChannel
@@ -26,21 +26,21 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.satchel_ffi.Action
-import uniffi.satchel_ffi.Arrival
-import uniffi.satchel_ffi.Chosen
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Listener
-import uniffi.satchel_ffi.Place
-import uniffi.satchel_ffi.Progress
-import uniffi.satchel_ffi.Satchel
-import uniffi.satchel_ffi.Status
-import uniffi.satchel_ffi.colours
+import uniffi.chainmail_ffi.Action
+import uniffi.chainmail_ffi.Arrival
+import uniffi.chainmail_ffi.Chosen
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Listener
+import uniffi.chainmail_ffi.Place
+import uniffi.chainmail_ffi.Progress
+import uniffi.chainmail_ffi.Chainmail
+import uniffi.chainmail_ffi.Status
+import uniffi.chainmail_ffi.colours
 
 /** Owns the mail core, which runs for as long as the process does. */
-class SatchelApp : Application(), Listener {
+class ChainmailApp : Application(), Listener {
     /** Null until it has opened, or if it couldn't. */
-    val mail = MutableStateFlow<Satchel?>(null)
+    val mail = MutableStateFlow<Chainmail?>(null)
     val failure = MutableStateFlow<String?>(null)
     val statuses = MutableStateFlow(emptyMap<String, Status>())
 
@@ -65,10 +65,10 @@ class SatchelApp : Application(), Listener {
         super.onCreate()
         journal = Journal(File(filesDir, "journal.txt"))
         awake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "satchel:sync")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chainmail:sync")
             .apply { setReferenceCounted(false) }
         sending = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "satchel:send")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chainmail:send")
             .apply { setReferenceCounted(false) }
         getSystemService(NotificationManager::class.java).createNotificationChannels(
             listOf(
@@ -84,9 +84,9 @@ class SatchelApp : Application(), Listener {
         clearOpened(this)
         background.execute {
             try {
-                val satchel = Satchel(filesDir.path, Vault(this), this)
-                mail.value = satchel
-                if (satchel.accounts().isNotEmpty()) MailService.start(this)
+                val chainmail = Chainmail(filesDir.path, Vault(this), this)
+                mail.value = chainmail
+                if (chainmail.accounts().isNotEmpty()) MailService.start(this)
             } catch (e: Exception) {
                 failure.value = e.message
             }
@@ -139,12 +139,12 @@ class SatchelApp : Application(), Listener {
 
     /** Mail read on another device needs no notification here. */
     private fun tidyNotifications() {
-        val satchel = mail.value ?: return
+        val chainmail = mail.value ?: return
         val manager = getSystemService(NotificationManager::class.java)
         for (shown in manager.activeNotifications.filter { it.id == 1 && it.tag != null }) {
             val (account, thread) = shown.tag.split(' ', limit = 2).takeIf { it.size == 2 } ?: continue
             background.execute {
-                val unread = runCatching { satchel.isUnread(account, thread) }.getOrDefault(true)
+                val unread = runCatching { chainmail.isUnread(account, thread) }.getOrDefault(true)
                 if (!unread) dismiss(account, thread)
             }
         }
@@ -246,13 +246,13 @@ class SatchelApp : Application(), Listener {
 
     /** From a notification, perhaps before the app has finished starting. */
     fun pressed(button: String, account: String, thread: String) {
-        val satchel = runBlocking { withTimeoutOrNull(8_000) { mail.filterNotNull().first() } } ?: return
+        val chainmail = runBlocking { withTimeoutOrNull(8_000) { mail.filterNotNull().first() } } ?: return
         awake.acquire(60_000)
         val chosen = listOf(Chosen(account, thread, Place.All(Kind.INBOX)))
         when (button) {
-            READ -> satchel.setUnread(chosen, false)
+            READ -> chainmail.setUnread(chosen, false)
             // There's nowhere to offer Undo, so the server can know at once.
-            DELETE -> satchel.act(chosen, Action.Delete)?.let { satchel.settle(it.number) }
+            DELETE -> chainmail.act(chosen, Action.Delete)?.let { chainmail.settle(it.number) }
         }
         dismiss(account, thread)
         changed(account)
@@ -320,10 +320,10 @@ private fun initial(name: String, rgb: Int?): Bitmap? {
 /** The buttons on a notification. */
 class Buttons : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext as SatchelApp
-        val account = intent.getStringExtra(SatchelApp.ACCOUNT) ?: return
-        val thread = intent.getStringExtra(SatchelApp.THREAD) ?: return
-        val button = intent.getStringExtra(SatchelApp.BUTTON) ?: return
+        val app = context.applicationContext as ChainmailApp
+        val account = intent.getStringExtra(ChainmailApp.ACCOUNT) ?: return
+        val thread = intent.getStringExtra(ChainmailApp.THREAD) ?: return
+        val button = intent.getStringExtra(ChainmailApp.BUTTON) ?: return
         val pending = goAsync()
         app.background.execute {
             try {

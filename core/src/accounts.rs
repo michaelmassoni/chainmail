@@ -200,7 +200,7 @@ impl Account {
     }
 }
 
-/// Where Satchel keeps its files.
+/// Where Chainmail keeps its files.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub config: PathBuf,
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn accounts_survive_a_round_trip_and_stay_private() {
-        let dir = std::env::temp_dir().join(format!("satchel-accounts-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("chainmail-accounts-{}", std::process::id()));
         let paths = Paths::new(dir.join("config"), dir.join("data")).unwrap();
         assert!(paths.load_accounts().unwrap().is_empty());
         let server = |port, security| Server {

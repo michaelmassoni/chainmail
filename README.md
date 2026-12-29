@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="desktop/data/icons/hicolor/scalable/apps/io.github.michaelmassoni.Satchel.svg" width="128" height="128" alt="">
+<img src="desktop/data/icons/hicolor/scalable/apps/io.github.michaelmassoni.Chainmail.svg" width="128" height="128" alt="">
 
-# Satchel
+# Chainmail
 
 A minimal native email app for Linux and Android: one unified inbox, and nothing that isn't email.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark.png">
-  <img src="docs/screenshots/light.png" width="800" alt="Satchel with folders on the left, a list of messages, and an open conversation">
+  <img src="docs/screenshots/light.png" width="800" alt="Chainmail with folders on the left, a list of messages, and an open conversation">
 </picture>
 
 </div>
@@ -27,16 +27,16 @@ There is no calendar, address book, chat or filters, on purpose.
 
 ## Linux
 
-Run it with `nix run github:michaelmassoni/satchel`. To connect Gmail you need your own Google
+Run it with `nix run github:michaelmassoni/chainmail`. To connect Gmail you need your own Google
 client: see [docs/gmail-setup.md](docs/gmail-setup.md).
 
 ## Android
 
 Needs Android 12 or newer. Install it with [Obtainium](https://obtainium.imranr.dev/):
 
-- **App source:** `https://github.com/michaelmassoni/satchel`
-- **Filter APKs by regular expression:** `^satchel-android-`
-- **Filter release titles by regular expression:** `^Satchel Android `
+- **App source:** `https://github.com/michaelmassoni/chainmail`
+- **Filter APKs by regular expression:** `^chainmail-android-`
+- **Filter release titles by regular expression:** `^Chainmail Android `
 
 It does what the desktop app does, with swipes and sharing from other apps. Gmail needs Google Play
 services and [one more step](docs/gmail-setup.md#android).

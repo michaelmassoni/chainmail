@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::store::{Arrival, View};
 use gtk::{gio, glib};
-use satchel_core::store::{Arrival, View};
 
 use crate::APP_ID;
 use crate::window::App;
@@ -17,7 +17,7 @@ const ONE_BY_ONE: usize = 3;
 type OnThread = fn(&Rc<App>, &str, &str);
 
 impl App {
-    /// Announces new mail, unless you're already looking at Satchel.
+    /// Announces new mail, unless you're already looking at Chainmail.
     pub fn announce(&self, new: &[Arrival]) {
         if self.window.is_active() || !self.preferences.borrow().notifications {
             return;
@@ -180,7 +180,7 @@ pub fn start_at_login(on: bool) -> std::io::Result<()> {
 /// the way this one was started. The full path matters: a session looks for programs in fewer
 /// places than a terminal.
 fn program() -> Option<PathBuf> {
-    glib::find_program_in_path("satchel").or_else(|| {
+    glib::find_program_in_path("chainmail").or_else(|| {
         let started_as = PathBuf::from(std::env::args_os().next()?);
         std::path::absolute(started_as).ok().filter(|p| p.exists())
     })
@@ -201,7 +201,7 @@ fn autostart_entry(program: &str) -> String {
         }
     }
     format!(
-        "[Desktop Entry]\nType=Application\nName=Satchel\nIcon={APP_ID}\n\
+        "[Desktop Entry]\nType=Application\nName=Chainmail\nIcon={APP_ID}\n\
          Exec=\"{quoted}\" --background\nX-GNOME-Autostart-enabled=true\n"
     )
 }
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn unusual_paths_survive_in_the_autostart_file() {
-        let program = "/home/a b/$x \"y\" 100%/satchel";
+        let program = "/home/a b/$x \"y\" 100%/chainmail";
         let file = glib::KeyFile::new();
         file.load_from_data(&autostart_entry(program), glib::KeyFileFlags::NONE)
             .unwrap();

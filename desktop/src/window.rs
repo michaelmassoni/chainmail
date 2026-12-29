@@ -7,15 +7,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
+use chainmail_core::Result;
+use chainmail_core::accounts::{Account, Paths};
+use chainmail_core::engine::{Engine, Event, Status};
+use chainmail_core::store::{Folder, Outgoing, OutgoingState, Role, Store, Target, Thread, View};
 use gtk::{gio, glib, gsk};
-use satchel_core::Result;
-use satchel_core::accounts::{Account, Paths};
-use satchel_core::engine::{Engine, Event, Status};
-use satchel_core::store::{Folder, Outgoing, OutgoingState, Role, Store, Target, Thread, View};
 
 use crate::actions::Answer;
 use crate::background;
 use crate::compose::Composer;
+use crate::former;
 use crate::list::{Item, List, Place};
 use crate::preferences::{self, Shared};
 use crate::reader::Reader;
@@ -31,7 +32,7 @@ pub struct App {
     pub preferences: Shared,
     /// Windows for writing that are open.
     pub composers: RefCell<Vec<Rc<Composer>>>,
-    /// Whether closing the window may leave Satchel running. Not for demo mail.
+    /// Whether closing the window may leave Chainmail running. Not for demo mail.
     pub stays: Cell<bool>,
     pub quitting: Cell<bool>,
     /// Whether the desktop reads the text of notifications as markup.
@@ -44,7 +45,7 @@ pub struct App {
     pub menu: gtk::PopoverMenu,
     /// Spam folders with older mail on the server, to empty when that can't be undone any more.
     pub emptying: RefCell<Vec<(String, i64)>>,
-    /// Demo data (`SATCHEL_DATA`) never touches the network or the keyring.
+    /// Demo data (`CHAINMAIL_DATA`) never touches the network or the keyring.
     pub demo: bool,
     /// The interface's own read connection, separate from the engine's.
     pub store: Rc<Store>,
@@ -72,13 +73,15 @@ pub struct App {
 
 /// `present` is false when starting quietly at login.
 pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<Rc<App>> {
-    let demo = std::env::var_os("SATCHEL_DATA");
+    let demo = std::env::var_os("CHAINMAIL_DATA");
     let paths = match &demo {
         Some(dir) => Paths::new(Path::new(dir).join("config"), Path::new(dir).join("data"))?,
-        None => Paths::new(
-            glib::user_config_dir().join("satchel"),
-            glib::user_data_dir().join("satchel"),
-        )?,
+        None => {
+            let config = glib::user_config_dir().join("chainmail");
+            let data = glib::user_data_dir().join("chainmail");
+            former::bring_over(&config, &data)?;
+            Paths::new(config, data)?
+        }
     };
     let accounts = paths.load_accounts()?;
     let preferences: Shared = Rc::new(RefCell::new(paths.load_preferences()));
@@ -125,7 +128,7 @@ pub fn open(app: &adw::Application, started: Instant, present: bool) -> Result<R
     this.connect();
     this.refresh();
     if !this.demo {
-        // In case Satchel has moved, for example because it's now installed.
+        // In case Chainmail has moved, for example because it's now installed.
         if background::starts_at_login() {
             let _ = background::start_at_login(true);
         }
@@ -195,15 +198,15 @@ fn build(
     menu.append_section(None, &section);
     let section = gio::Menu::new();
     section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
-    section.append(Some("About Satchel"), Some("win.about"));
+    section.append(Some("About Chainmail"), Some("win.about"));
     section.append(Some("Quit"), Some("app.quit"));
     menu.append_section(None, &section);
     let side_header = adw::HeaderBar::builder()
-        .title_widget(&adw::WindowTitle::new("Satchel", ""))
+        .title_widget(&adw::WindowTitle::new("Chainmail", ""))
         .build();
     side_header.pack_end(
         &gtk::MenuButton::builder()
-            .icon_name("satchel-menu-symbolic")
+            .icon_name("chainmail-menu-symbolic")
             .tooltip_text("Menu")
             .menu_model(&menu)
             .primary(true)
@@ -226,14 +229,14 @@ fn build(
     let header = adw::HeaderBar::new();
     header.pack_start(
         &gtk::ToggleButton::builder()
-            .icon_name("satchel-sidebar-symbolic")
+            .icon_name("chainmail-sidebar-symbolic")
             .tooltip_text("Show Sidebar (F9)")
             .action_name("win.toggle-sidebar")
             .build(),
     );
     header.pack_end(
         &gtk::Button::builder()
-            .icon_name("satchel-compose-symbolic")
+            .icon_name("chainmail-compose-symbolic")
             .tooltip_text("New Message (Ctrl+N)")
             .action_name("win.compose")
             .action_target(&"".to_variant())
@@ -243,7 +246,7 @@ fn build(
     header.pack_start(&select.toggle);
     let search = Search::new();
     let toggle = gtk::ToggleButton::builder()
-        .icon_name("satchel-search-symbolic")
+        .icon_name("chainmail-search-symbolic")
         .tooltip_text("Search (Ctrl+F)")
         .build();
     toggle
@@ -289,7 +292,7 @@ fn build(
     toasts.set_child(Some(&outer));
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Satchel")
+        .title("Chainmail")
         .default_width(1100)
         .default_height(720)
         .width_request(360)
@@ -643,9 +646,9 @@ impl App {
     /// `waiting` has the accounts whose mail here hasn't been downloaded yet.
     fn show_empty(&self, no_accounts: bool, searching: bool, waiting: &[&str]) {
         self.empty.set_icon_name(Some(if searching {
-            "satchel-search-symbolic"
+            "chainmail-search-symbolic"
         } else {
-            "satchel-inbox-symbolic"
+            "chainmail-inbox-symbolic"
         }));
         if !no_accounts && !searching && !self.demo && !waiting.is_empty() {
             let status = self.status.borrow();
@@ -683,7 +686,7 @@ impl App {
                     .as_ref(),
             );
         } else {
-            self.empty.set_title("Welcome to Satchel");
+            self.empty.set_title("Welcome to Chainmail");
             self.empty.set_child(Some(
                 &gtk::Button::builder()
                     .label("Add Account…")
@@ -730,7 +733,7 @@ impl App {
 
     fn show_about(self: &Rc<Self>) {
         let about = adw::AboutDialog::builder()
-            .application_name("Satchel")
+            .application_name("Chainmail")
             .application_icon(crate::APP_ID)
             .developer_name("Michael Massoni")
             .version(env!("CARGO_PKG_VERSION"))
@@ -887,21 +890,21 @@ pub fn unsent_row(message: &Outgoing) -> Thread {
     }
 }
 
-/// `SATCHEL_EXIT_ON_READY=1` prints the time to the first frame and quits.
-/// `SATCHEL_SCREENSHOT=file.png` saves the window and quits. `SATCHEL_OPEN=2` first opens the
-/// third conversation, and `SATCHEL_SHOW` opens a dialog, menu or window: see below.
+/// `CHAINMAIL_EXIT_ON_READY=1` prints the time to the first frame and quits.
+/// `CHAINMAIL_SCREENSHOT=file.png` saves the window and quits. `CHAINMAIL_OPEN=2` first opens the
+/// third conversation, and `CHAINMAIL_SHOW` opens a dialog, menu or window: see below.
 fn debug_run(app: &Rc<App>, started: Instant) {
-    let shot = std::env::var_os("SATCHEL_SCREENSHOT");
-    if shot.is_none() && std::env::var_os("SATCHEL_EXIT_ON_READY").is_none() {
+    let shot = std::env::var_os("CHAINMAIL_SCREENSHOT");
+    if shot.is_none() && std::env::var_os("CHAINMAIL_EXIT_ON_READY").is_none() {
         return;
     }
-    if let Some(n) = std::env::var("SATCHEL_OPEN")
+    if let Some(n) = std::env::var("CHAINMAIL_OPEN")
         .ok()
         .and_then(|n| n.parse().ok())
     {
         app.list.selection.set_selected(n);
     }
-    match std::env::var("SATCHEL_SHOW").as_deref() {
+    match std::env::var("CHAINMAIL_SHOW").as_deref() {
         Ok("not-found") => setup::preview_not_found(app),
         Ok("new-folder") => app.new_folder(None, None, Vec::new()),
         Ok("preferences") => preferences::open(app, false),
@@ -915,7 +918,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             let folders = app.folders();
             let own = folders.iter().flat_map(|(_, f)| f);
             if let Some(f) = own.rev().find(|f| f.role == Role::Other) {
-                match std::env::var("SATCHEL_SHOW").as_deref() {
+                match std::env::var("CHAINMAIL_SHOW").as_deref() {
                     Ok("rename") => app.rename_folder(f.id),
                     _ => app.move_folder(f.id),
                 }
@@ -933,7 +936,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
                 }
             });
         }
-        Ok("notify") => app.announce(&[satchel_core::store::Arrival {
+        Ok("notify") => app.announce(&[chainmail_core::store::Arrival {
             account: "ann@example.org".into(),
             thread: "t".into(),
             from_name: "Fern & Field <b>".into(),
@@ -1006,7 +1009,7 @@ fn debug_run(app: &Rc<App>, started: Instant) {
             .upgrade()
             .and_then(|a| a.composers.borrow().last().cloned());
         if let Some(composer) = composer
-            && std::env::var("SATCHEL_SHOW").as_deref() == Ok("suggest")
+            && std::env::var("CHAINMAIL_SHOW").as_deref() == Ok("suggest")
         {
             composer.to.grab_focus();
             composer.to.set_text("e");
@@ -1088,9 +1091,9 @@ fn save(window: &(impl IsA<gtk::Widget> + IsA<gtk::Native>), path: &Path) {
     }
 }
 
-/// `SATCHEL_SIZE=420x720` sets the window size, for checking the narrow layouts.
+/// `CHAINMAIL_SIZE=420x720` sets the window size, for checking the narrow layouts.
 fn debug_size() -> Option<(i32, i32)> {
-    let size = std::env::var("SATCHEL_SIZE").ok()?;
+    let size = std::env::var("CHAINMAIL_SIZE").ok()?;
     let (width, height) = size.split_once('x')?;
     Some((width.parse().ok()?, height.parse().ok()?))
 }

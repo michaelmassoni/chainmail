@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::message::{self, Attachment};
+use chainmail_core::store::Store;
 use gtk::{gdk, gio, glib};
-use satchel_core::message::{self, Attachment};
-use satchel_core::store::Store;
 
 /// Files that could run as programs. One stray click on an email shouldn't be able to do that.
 const PROGRAMS: [&str; 22] = [
@@ -54,7 +54,7 @@ pub fn button(store: &Rc<Store>, message: i64, a: &Attachment) -> adw::SplitButt
     let button = adw::SplitButton::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("satchel-attachment-symbolic")
+                .icon_name("chainmail-attachment-symbolic")
                 .label(format!("{} ({})", a.name, glib::format_size(a.size as u64)))
                 .can_shrink(true)
                 .build(),
@@ -108,7 +108,7 @@ impl Item {
             return self.offer_save(
                 from,
                 "This File Could Run a Program",
-                "Satchel won't open it directly. Save it only if you trust the sender.",
+                "Chainmail won't open it directly. Save it only if you trust the sender.",
             );
         }
         let Some(data) = self.data() else {
@@ -185,7 +185,7 @@ fn failed(from: &gtk::Widget, title: &str, text: &str) {
 
 /// In memory, private to the user, and emptied at logout.
 fn opened_dir() -> PathBuf {
-    glib::user_runtime_dir().join("satchel")
+    glib::user_runtime_dir().join("chainmail")
 }
 
 /// Forgets attachments opened last time. Not done on closing, as they may still be on screen.
@@ -215,13 +215,13 @@ fn write(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use satchel_core::store::{Incoming, Role, View};
+    use chainmail_core::store::{Incoming, Role, View};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     #[test]
     fn opened_copies_are_private_and_replaceable() {
-        let dir = std::env::temp_dir().join(format!("satchel-open-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("chainmail-open-{}", std::process::id()));
         write(&dir, "a.pdf", b"one").unwrap();
         let path = write(&dir, "a.pdf", b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
@@ -231,7 +231,7 @@ mod tests {
     }
 
     fn clicked(name: &str) -> Option<Vec<u8>> {
-        let opened = std::env::var("SATCHEL_TEST_OPENED").expect("run build-aux/ui-tests.sh");
+        let opened = std::env::var("CHAINMAIL_TEST_OPENED").expect("run build-aux/ui-tests.sh");
         let _ = std::fs::remove_file(&opened);
         let raw = format!(
             "MIME-Version: 1.0\r\nContent-Type: application/pdf\r\n\

@@ -1,11 +1,11 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.content.Context
 
 /** See ffi/src/android.rs. */
 object Native {
     init {
-        System.loadLibrary("satchel_ffi")
+        System.loadLibrary("chainmail_ffi")
     }
 
     /** Must come before any other use of the mail core, and only once. */

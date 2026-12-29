@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -78,14 +78,14 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import uniffi.satchel_ffi.AccountInfo
-import uniffi.satchel_ffi.Kind
-import uniffi.satchel_ffi.Place
-import uniffi.satchel_ffi.Satchel
-import uniffi.satchel_ffi.Servers
-import uniffi.satchel_ffi.dayChoices
-import uniffi.satchel_ffi.Status
-import uniffi.satchel_ffi.findServers
+import uniffi.chainmail_ffi.AccountInfo
+import uniffi.chainmail_ffi.Kind
+import uniffi.chainmail_ffi.Place
+import uniffi.chainmail_ffi.Chainmail
+import uniffi.chainmail_ffi.Servers
+import uniffi.chainmail_ffi.dayChoices
+import uniffi.chainmail_ffi.Status
+import uniffi.chainmail_ffi.findServers
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -161,8 +161,8 @@ fun SettingsScreen(model: Model) = Sheet("Settings", { model.screen = Screen.MAI
         val version = remember {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }
-        Line("Satchel $version", "Free software under GPL-3.0-or-later. Icons by Lucide.") {
-            openLink(context, "https://github.com/michaelmassoni/satchel")
+        Line("Chainmail $version", "Free software under GPL-3.0-or-later. Icons by Lucide.") {
+            openLink(context, "https://github.com/michaelmassoni/chainmail")
         }
     }
 }
@@ -260,7 +260,7 @@ fun JournalScreen(model: Model) = Sheet("Journal", { model.screen = Screen.SETTI
 /** Also the first thing a new user sees, and then there's nowhere to go back to. */
 @Composable
 fun AddAccountScreen(model: Model, first: Boolean) = Sheet(
-    if (first) "Welcome to Satchel" else "Add an account",
+    if (first) "Welcome to Chainmail" else "Add an account",
     if (first) null else ({ model.screen = Screen.SETTINGS }),
 ) {
     val mail by model.app.mail.collectAsState()
@@ -442,7 +442,7 @@ fun Permissions(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun AddAccountForm(app: SatchelApp, satchel: Satchel, finished: () -> Unit) {
+private fun AddAccountForm(app: ChainmailApp, chainmail: Chainmail, finished: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var address by remember { mutableStateOf("") }
@@ -474,7 +474,7 @@ private fun AddAccountForm(app: SatchelApp, satchel: Satchel, finished: () -> Un
     }
 
     fun finishGoogle() = work("Checking…") {
-        withContext(Dispatchers.IO) { satchel.addGoogle(address.trim()) }
+        withContext(Dispatchers.IO) { chainmail.addGoogle(address.trim()) }
         added()
     }
 
@@ -560,7 +560,7 @@ private fun AddAccountForm(app: SatchelApp, satchel: Satchel, finished: () -> Un
                 onClick = {
                     work("Signing in…") {
                         withContext(Dispatchers.IO) {
-                            satchel.addPassword(address.trim(), password, found)
+                            chainmail.addPassword(address.trim(), password, found)
                         }
                         added()
                     }

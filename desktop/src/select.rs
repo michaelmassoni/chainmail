@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use satchel_core::store::{Role, Target};
+use chainmail_core::store::{Role, Target};
 
 use crate::list::{Item, Key};
 use crate::window::App;
@@ -18,7 +18,7 @@ pub struct Select {
 impl Select {
     pub fn new() -> Self {
         let toggle = gtk::ToggleButton::builder()
-            .icon_name("satchel-select-symbolic")
+            .icon_name("chainmail-select-symbolic")
             .tooltip_text("Select Messages (X)")
             .build();
         let bar = gtk::Box::builder()
@@ -36,14 +36,14 @@ impl Select {
         ] {
             bar.append(
                 &gtk::Button::builder()
-                    .icon_name(format!("satchel-{icon}-symbolic"))
+                    .icon_name(format!("chainmail-{icon}-symbolic"))
                     .tooltip_text(tip)
                     .action_name(action)
                     .build(),
             );
         }
         let move_to = gtk::MenuButton::builder()
-            .icon_name("satchel-folder-symbolic")
+            .icon_name("chainmail-folder-symbolic")
             .direction(gtk::ArrowType::Up)
             .build();
         bar.append(&move_to);
@@ -209,15 +209,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chainmail_core::store::View;
     use gtk::glib;
-    use satchel_core::store::View;
     use std::time::{Duration, Instant};
 
     #[gtk::test]
     #[ignore = "needs a display: build-aux/ui-tests.sh"]
     fn several_can_be_moved_and_undone_together() {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would open your real mail"
         );
         let wait = |ms: u64| {

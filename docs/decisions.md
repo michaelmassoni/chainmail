@@ -3,7 +3,7 @@
 - **Two panes** (list and message) with a hideable sidebar; one pane when narrow.
 - **HTML mail** renders fully with scripts off and remote images blocked until clicked.
 - **Plain text** composing only.
-- **Closing the window** keeps Satchel running for new mail.
+- **Closing the window** keeps Chainmail running for new mail.
 - **90 days** of mail kept offline by default; older mail on demand.
 - **Gmail thread IDs:** `async-imap` can request them but its `Fetch` type has no accessor, so
   `core/src/imap.rs` sends `UID FETCH` itself and reads the parsed attributes.
@@ -56,13 +56,13 @@
 - **Empty Spam** moves everything to Trash, with the same chance to undo. Older spam that isn't
   downloaded follows, except what arrived since the last sync, because nobody has seen it.
 - **No permanent deletes:** Delete means Trash, and there's no Delete in Trash. Servers with
-  neither `MOVE` nor `UIDPLUS` can't move mail safely, so Satchel refuses.
+  neither `MOVE` nor `UIDPLUS` can't move mail safely, so Chainmail refuses.
 - **Opening a conversation marks all of it read.** Mark as Unread applies to its newest message.
 - **Stars** are the server's own mark, so Gmail and other mail apps show the same ones. A conversation is
   starred if any of its messages is. Starring marks the newest one here, and removing takes all of them off.
   Find them with the Starred filter in search; there's no folder for them.
 - **Unsubscribe** appears where the message's headers or its text have a link for it, but not in Spam. In a
-  reply or forward a link in the text doesn't count, since it could unsubscribe whoever passed it on. Satchel asks
+  reply or forward a link in the text doesn't count, since it could unsubscribe whoever passed it on. Chainmail asks
   the site itself only if you agree, the sender signed the link and the mail server says the signature is
   good, as the standard (RFC 8058) wants. The request carries nothing about you beyond the link, isn't
   repeated, and never goes to an address on your own network. Otherwise it opens the sender's page in the
@@ -73,13 +73,13 @@
 - **Deleted mail and spam** don't show up in conversations outside those folders.
 - **New mail** arrives through `IDLE` on the inbox. Other folders are checked every five minutes.
 - **Sending never repeats itself.** A message is marked as being sent, on disk, just before it's
-  handed over. If the connection or Satchel dies after that, it may have gone, so it waits in
+  handed over. If the connection or Chainmail dies after that, it may have gone, so it waits in
   Unsent for you to decide. Failures before that point (offline, for example) are retried.
 - **A resent message keeps its Message-ID** unless it was edited, so servers can spot a repeat.
-- **Send can be undone** for five seconds, like moving. Closing Satchel sends straight away.
+- **Send can be undone** for five seconds, like moving. Closing Chainmail sends straight away.
 - **Drafts stay on the device they're written on.** Saving them on the server too would leave copies to
   clean up. Other mail apps do sync them: see [comparison.md](comparison.md).
-- **Copies in Sent** are added by Satchel after checking the message isn't there already. Gmail
+- **Copies in Sent** are added by Chainmail after checking the message isn't there already. Gmail
   adds its own.
 - **Any address at a domain** is a switch per account, off by default, because it's only right
   when the whole domain is yours. Gmail doesn't have it: it replaces addresses it doesn't know.
@@ -110,10 +110,10 @@
 - **Notifications** are only for mail that arrives after the first sync. The sender chooses their
   name and subject, so markup in them is made harmless: a desktop could otherwise load a picture
   from the web and tell the sender their mail had arrived.
-- **Start at login** writes an autostart entry with Satchel's full path, corrected at each start.
-- **Default mail app** is a button in Preferences, and only for mail links. Satchel never takes over
+- **Start at login** writes an autostart entry with Chainmail's full path, corrected at each start.
+- **Default mail app** is a button in Preferences, and only for mail links. Chainmail never takes over
   by itself.
-- **Quit** (menu or Ctrl+Q) ends Satchel; logging out does the same, finishing changes first.
+- **Quit** (menu or Ctrl+Q) ends Chainmail; logging out does the same, finishing changes first.
 - **Font DPI** is set to the standard 96 where the desktop gives none. Otherwise WebKit gives every
   web view but the first a zoom of NaN, and it looks blank.
 - **Selecting several** closes the open message, so it's always clear what an action applies to.
@@ -122,9 +122,14 @@
 - **Closing a message being written** asks whether to keep it as a draft, unless nothing was
   changed since it opened. It's still saved while you write, in case something goes wrong. Quitting
   asks too, but logging out can't wait for an answer, so it saves.
+- **The app was called Satchel** until 2026-12-29. At its first start Chainmail asks a running Satchel to
+  quit, since two apps on the same mail could send a message twice. Then it takes over Satchel's folders,
+  saved sign-ins and start at login. It never writes over newer files. See `desktop/src/former.rs`.
 
 ## Android
 
+- **The application ID changed with the name**, so Android sees Chainmail as a new app: nothing carries over
+  from Satchel. The release key is still Satchel's, with its old file name and certificate.
 - **The same core.** `ffi/` exposes it to Kotlin. It is outside the main workspace, so desktop builds
   don't need Android's tools.
 - **Instant mail** needs a connection held open by a foreground service, since there is no push
@@ -133,7 +138,7 @@
 - **A check every 15 minutes** as well, because a dead connection looks like a quiet one to a
   sleeping phone. It leaves out accounts whose password was refused.
 - **Gmail** uses Google Play services, because Google no longer allows the desktop's browser method on
-  Android. It keeps the sign-in; Satchel only ever holds short-lived tokens.
+  Android. It keeps the sign-in; Chainmail only ever holds short-lived tokens.
 - **Passwords** are encrypted with a key in Android's Keystore, and left out of backups.
 - **HTML mail** is blocked twice, as on the desktop: by the page's own policy, and by a web view with
   no network until images are loaded. Android's web view still opened connections for
@@ -147,7 +152,7 @@
   undo, drafts only on that phone, in Unsent. A message is saved from the moment it's opened, because
   Android can stop the app at any time, and thrown away again if nothing was written.
 - **What other apps share** becomes a message to look over, never one that's sent. Only files that
-  Android has lent to Satchel are read, never a path, which could point at Satchel's own.
+  Android has lent to Chainmail are read, never a path, which could point at Chainmail's own.
 - **A message that wasn't sent** gets a notification on the phone, since the app is usually closed by
   the time that's known.
 - **Searching on the phone** starts in the folder being looked at, All Inboxes included, and Everywhere is

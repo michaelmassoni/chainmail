@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use satchel_core::keyring::{self, Kind, Vault};
-use satchel_core::{Result, Secret};
+use chainmail_core::keyring::{self, Kind, Vault};
+use chainmail_core::{Result, Secret};
 
 #[derive(Default)]
 struct Memory(Mutex<HashMap<String, Secret>>);

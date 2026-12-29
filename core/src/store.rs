@@ -1115,7 +1115,7 @@ impl Store {
         // Nobody can press Undo any more.
         self.release()?;
         self.db.execute(
-            "UPDATE outgoing SET state = 'unsure', problem = 'This may already have been sent: Satchel stopped part-way.'
+            "UPDATE outgoing SET state = 'unsure', problem = 'This may already have been sent: Chainmail stopped part-way.'
              WHERE state = 'sending'",
             [],
         )?;
@@ -1889,7 +1889,7 @@ mod tests {
         );
         assert!(!s.save_draft(Some(id), ANN, &draft).unwrap().1);
 
-        // Satchel dies here. The next start must not send it again by itself.
+        // Chainmail dies here. The next start must not send it again by itself.
         s.recover().unwrap();
         assert!(s.next_to_send(ANN).unwrap().is_none());
         assert_eq!(s.unsent().unwrap()[0].state, OutgoingState::Unsure);
@@ -2332,7 +2332,7 @@ mod tests {
         assert!(!s.threads(View::Folder(inbox)).unwrap()[0].unread);
     }
 
-    /// `cargo test --release -p satchel-core speed -- --ignored --nocapture`
+    /// `cargo test --release -p chainmail-core speed -- --ignored --nocapture`
     #[test]
     #[ignore = "a measurement"]
     fn list_speed() {

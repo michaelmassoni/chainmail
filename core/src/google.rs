@@ -268,7 +268,7 @@ async fn read_request_line(stream: &mut TcpStream) -> std::io::Result<String> {
 async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\">\
-         <title>Satchel</title><body style=\"font:18px sans-serif;text-align:center;margin-top:20vh\">{message}"
+         <title>Chainmail</title><body style=\"font:18px sans-serif;text-align:center;margin-top:20vh\">{message}"
     );
     let reply = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\

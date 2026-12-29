@@ -3,6 +3,7 @@ mod attachment;
 mod background;
 mod compose;
 mod desktop;
+mod former;
 mod list;
 mod menu;
 mod preferences;
@@ -22,7 +23,7 @@ use std::time::Instant;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-pub const APP_ID: &str = satchel_core::APP_ID;
+pub const APP_ID: &str = chainmail_core::APP_ID;
 
 const CSS: &str = "
 .thread { padding: 8px 6px; }
@@ -56,9 +57,9 @@ fn main() {
 
     // Debug runs (screenshots, timing, demo mail) must not hand off to a running copy.
     let debug_run = [
-        "SATCHEL_SCREENSHOT",
-        "SATCHEL_EXIT_ON_READY",
-        "SATCHEL_DATA",
+        "CHAINMAIL_SCREENSHOT",
+        "CHAINMAIL_EXIT_ON_READY",
+        "CHAINMAIL_DATA",
     ]
     .iter()
     .any(|v| std::env::var_os(v).is_some());
@@ -68,7 +69,7 @@ fn main() {
     );
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .resource_base_path("/io/github/michaelmassoni/Satchel")
+        .resource_base_path("/io/github/michaelmassoni/Chainmail")
         .flags(if debug_run {
             gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_COMMAND_LINE
         } else {
@@ -83,7 +84,7 @@ fn main() {
         desktop::apply_settings();
         let provider = gtk::CssProvider::new();
         let mut css = CSS.to_owned();
-        for (n, (_, rgb)) in satchel_core::accounts::COLOURS.iter().enumerate() {
+        for (n, (_, rgb)) in chainmail_core::accounts::COLOURS.iter().enumerate() {
             css += &format!(".account-{n}, .account-{n}:hover {{ background: #{rgb:06x}; }}\n");
         }
         provider.load_from_string(&css);
@@ -119,8 +120,8 @@ fn main() {
             glib::ControlFlow::Continue
         });
     });
-    // `satchel mailto:…` starts a message, also when Satchel is already running.
-    // `satchel --background` starts without a window, for starting at login.
+    // `chainmail mailto:…` starts a message, also when Chainmail is already running.
+    // `chainmail --background` starts without a window, for starting at login.
     let quiet = Rc::new(Cell::new(false));
     let hide = quiet.clone();
     app.connect_command_line(move |app, line| {
@@ -143,7 +144,7 @@ fn main() {
                 window.present();
             }
         } else if let Err(e) = window::open(app, started, !quiet.get()) {
-            let dialog = adw::AlertDialog::new(Some("Satchel Can't Start"), Some(&e.to_string()));
+            let dialog = adw::AlertDialog::new(Some("Chainmail Can't Start"), Some(&e.to_string()));
             dialog.add_response("close", "Close");
             let window = adw::ApplicationWindow::builder().application(app).build();
             window.present();

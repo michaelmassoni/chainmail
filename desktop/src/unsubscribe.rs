@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chainmail_core::unsubscribe::{self, Way};
 use gtk::glib;
-use satchel_core::unsubscribe::{self, Way};
 
 use crate::web::open_link;
 use crate::window::App;
@@ -17,7 +17,7 @@ impl App {
         match unsubscribe::way(&raw) {
             Some(Way::Ask(url)) => {
                 let text = format!(
-                    "Satchel will ask {} to take you off its mailing list.",
+                    "Chainmail will ask {} to take you off its mailing list.",
                     url.domain().unwrap_or_default()
                 );
                 let dialog = adw::AlertDialog::new(Some("Unsubscribe?"), Some(&text));

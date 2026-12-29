@@ -1,4 +1,4 @@
-package io.github.michaelmassoni.satchel
+package io.github.michaelmassoni.chainmail
 
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
@@ -11,7 +11,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
-import uniffi.satchel_ffi.Attachment
+import uniffi.chainmail_ffi.Attachment
 
 private fun extension(a: Attachment) = a.name.substringAfterLast('.', "").lowercase()
 
@@ -55,7 +55,7 @@ class TooLarge(name: String?) : Exception("${name ?: "That file"} is too large t
 
 /** Copies a file from another app to where the core can read it. */
 fun copyIn(context: Context, from: Uri, use: (name: String, kind: String, path: String) -> Unit) {
-    // A path instead could point at Satchel's own files, and other apps can ask for this.
+    // A path instead could point at Chainmail's own files, and other apps can ask for this.
     check(from.scheme == "content") { "That file can't be attached" }
     val resolver = context.contentResolver
     val name = resolver.query(from, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

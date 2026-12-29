@@ -5,11 +5,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
+use chainmail_core::accounts::Account;
+use chainmail_core::compose;
+use chainmail_core::imap::Place;
+use chainmail_core::store::{Folder, Role, Target, View};
 use gtk::{gio, glib};
-use satchel_core::accounts::Account;
-use satchel_core::compose;
-use satchel_core::imap::Place;
-use satchel_core::store::{Folder, Role, Target, View};
 
 use crate::list::Key;
 use crate::window::App;
@@ -272,7 +272,7 @@ impl App {
     }
 
     fn send_moves(&self) {
-        // If this fails, they're sent the next time Satchel starts.
+        // If this fails, they're sent the next time Chainmail starts.
         let _ = self.store.release();
         self.engine.borrow().refresh();
         let accounts = self.accounts.borrow();
@@ -291,7 +291,7 @@ impl App {
         }
     }
 
-    /// Ends Satchel, whether or not it's set to keep running. Asks about unsaved drafts first.
+    /// Ends Chainmail, whether or not it's set to keep running. Asks about unsaved drafts first.
     pub fn quit(self: &Rc<Self>) {
         self.end(true);
     }
@@ -648,7 +648,7 @@ impl App {
         let (Some(account), Ok(Some(raw))) = (account, self.store.raw(id)) else {
             return self.alert("Couldn't Open the Message", "It's no longer here.");
         };
-        let when = satchel_core::message::date(&raw)
+        let when = chainmail_core::message::date(&raw)
             .or(date)
             .and_then(|d| glib::DateTime::from_unix_local(d).ok())
             .and_then(|d| d.format("%-d %B %Y at %H:%M").ok())
@@ -678,7 +678,7 @@ impl App {
         let Ok(Some(raw)) = self.store.raw(id) else {
             return self.alert("Couldn't Open the Message", "It's no longer here.");
         };
-        let name = file_name(&satchel_core::message::meta(&raw).subject);
+        let name = file_name(&chainmail_core::message::meta(&raw).subject);
         let dialog = gtk::FileDialog::builder()
             .title("Save Message")
             .initial_name(name)
@@ -797,7 +797,7 @@ mod tests {
     #[ignore = "needs a display: build-aux/ui-tests.sh"]
     fn moves_can_be_undone_until_the_message_goes() {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would open your real mail"
         );
         let app = adw::Application::builder()
@@ -841,13 +841,13 @@ mod tests {
         assert_eq!(this.list.len(), total - 1);
         // The read marks come first.
         let mut sent = next();
-        while matches!(sent.change, satchel_core::store::Change::Seen(_)) {
+        while matches!(sent.change, chainmail_core::store::Change::Seen(_)) {
             this.store.finish(&sent).unwrap();
             sent = next();
         }
         assert!(matches!(
             sent.change,
-            satchel_core::store::Change::Move(Target::Archive)
+            chainmail_core::store::Change::Move(Target::Archive)
         ));
 
         // Marking as unread goes back to the list, or opening it would mark it read again.

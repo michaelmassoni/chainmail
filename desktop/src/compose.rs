@@ -6,10 +6,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
+use chainmail_core::accounts::Account;
+use chainmail_core::compose::{self, Draft, File};
+use chainmail_core::store::Store;
 use gtk::{gdk, gio, glib, pango};
-use satchel_core::accounts::Account;
-use satchel_core::compose::{self, Draft, File};
-use satchel_core::store::Store;
 
 use crate::web::Web;
 use crate::window::App;
@@ -242,12 +242,12 @@ impl Composer {
 
         let header = adw::HeaderBar::new();
         let attach = gtk::Button::builder()
-            .icon_name("satchel-attachment-symbolic")
+            .icon_name("chainmail-attachment-symbolic")
             .tooltip_text("Attach Files")
             .action_name("compose.attach")
             .build();
         let discard = gtk::Button::builder()
-            .icon_name("satchel-trash-symbolic")
+            .icon_name("chainmail-trash-symbolic")
             .tooltip_text("Discard")
             .action_name("compose.discard")
             .build();
@@ -600,7 +600,7 @@ impl Composer {
     }
 
     /// Saves the draft and returns its ID.
-    fn save(&self) -> satchel_core::Result<i64> {
+    fn save(&self) -> chainmail_core::Result<i64> {
         let (id, _) =
             self.app
                 .store
@@ -778,7 +778,7 @@ impl Composer {
                 original.as_deref(),
                 message_id,
             )?;
-            Ok::<_, satchel_core::Error>((id, store.queue(id, &built)?))
+            Ok::<_, chainmail_core::Error>((id, store.queue(id, &built)?))
         };
         match work() {
             Ok((id, true)) => {
@@ -886,7 +886,7 @@ impl Composer {
         let included = self.draft.borrow().intro.is_some();
         let raw = self.id.get().filter(|_| included);
         let raw = raw.and_then(|id| self.app.store.original(id).ok().flatten());
-        let html = raw.and_then(|raw| satchel_core::message::body(&raw).html);
+        let html = raw.and_then(|raw| chainmail_core::message::body(&raw).html);
         self.original.set_visible(html.is_some());
         match html {
             Some(html) => self.preview.show(&html, false),
@@ -906,7 +906,7 @@ impl Composer {
                 .spacing(6)
                 .css_classes(["card", "file"])
                 .build();
-            chip.append(&gtk::Image::from_icon_name("satchel-attachment-symbolic"));
+            chip.append(&gtk::Image::from_icon_name("chainmail-attachment-symbolic"));
             chip.append(
                 &gtk::Label::builder()
                     .label(format!("{name} ({})", glib::format_size(size)))
@@ -1084,7 +1084,7 @@ fn suggest(entry: &gtk::Entry, store: &Rc<Store>) {
 mod tests {
     use super::*;
     use crate::actions::Answer;
-    use satchel_core::store::{OutgoingState, Role, View};
+    use chainmail_core::store::{OutgoingState, Role, View};
 
     fn wait(ms: u64) {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
@@ -1098,7 +1098,7 @@ mod tests {
     #[ignore = "needs a display: build-aux/ui-tests.sh"]
     fn writing_saves_sends_and_can_be_undone() {
         assert!(
-            std::env::var_os("SATCHEL_DATA").is_some(),
+            std::env::var_os("CHAINMAIL_DATA").is_some(),
             "run build-aux/ui-tests.sh, or this would open your real mail"
         );
         let app = adw::Application::builder()
